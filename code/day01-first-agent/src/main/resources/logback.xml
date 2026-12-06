@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  日志配置。
+  AgentScope 内部日志量不小（每次模型调用、工具调用都会打），
+  学习阶段默认压到 WARN，只在你自己需要的包上开 DEBUG。
+-->
+<configuration>
+    <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <charset>UTF-8</charset>
+            <pattern>%d{HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!-- 框架默认只报警告，避免淹没你自己的输出 -->
+    <logger name="io.agentscope" level="WARN"/>
+
+    <!-- 想看清 agent 内部在干什么，把上面这行的 level 改成 DEBUG 或 TRACE -->
+    <!-- 比如想看 ReAct 循环每一轮：<logger name="io.agentscope.core.agent" level="DEBUG"/> -->
+
+    <root level="WARN">
+        <appender-ref ref="STDOUT"/>
+    </root>
+</configuration>

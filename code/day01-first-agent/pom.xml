@@ -10,8 +10,11 @@
     <packaging>jar</packaging>
 
     <properties>
-        <maven.compiler.release>17</maven.compiler.release>
+        <!-- 本课程统一 JDK 21（LTS）：虚拟线程、record 模式、switch 模式匹配都能用 -->
+        <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!-- JDK 18+ 默认 UTF-8（JEP 400），但显式写上，控制台/文件都稳 -->
+        <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <agentscope.version>2.0.5</agentscope.version>
     </properties>
 
@@ -34,10 +37,21 @@
             <artifactId>agentscope-harness</artifactId>
         </dependency>
 
-        <!-- 模型提供商是独立模块，用哪个引哪个。默认用 DashScope，换厂商只改这里 + 代码里的 model 字符串 -->
+        <!-- 模型提供商是独立模块，用哪个引哪个 -->
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-extensions-model-dashscope</artifactId>
+        </dependency>
+
+        <!--
+          日志实现：AgentScope 内部用 SLF4J 门面。
+          不引实现的话启动会刷 "No SLF4J providers were found" 两行警告，
+          而且后面想调日志级别也没办法。引 logback 一起解决。
+        -->
+        <dependency>
+            <groupId>ch.qos.logback</groupId>
+            <artifactId>logback-classic</artifactId>
+            <version>1.4.14</version>
         </dependency>
     </dependencies>
 
@@ -45,19 +59,40 @@
         <plugins>
             <!--
               必须显式钉版本！
-              Maven 3.6.3 默认绑的是 maven-compiler-plugin 3.1，它不认识 <release>，
-              会退回 source/target=1.5，然后报"不再支持源选项 5"。
-              钉到 3.11+ 才能正确读 maven.compiler.release。
+              Maven 3.6.3 默认绑定 maven-compiler-plugin:3.1，它不认识 <release>，
+              会退回 source/target=1.5 然后报"不再支持源选项 5"。
             -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <version>3.11.0</version>
                 <configuration>
-                    <release>17</release>
+                    <release>21</release>
                     <encoding>UTF-8</encoding>
                 </configuration>
             </plugin>
+
+            <!-- 强制 JDK 21：不是 21 就直接 build 失败，比跑到一半 ClassNotFound 好 -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <version>3.4.1</version>
+                <executions>
+                    <execution>
+                        <id>enforce-jdk-21</id>
+                        <goals><goal>enforce</goal></goals>
+                        <configuration>
+                            <rules>
+                                <requireJavaVersion>
+                                    <version>[21,)</version>
+                                    <message>本课程要求 JDK 21+。先执行 tools/use-jdk21.ps1 再 build。</message>
+                                </requireJavaVersion>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>exec-maven-plugin</artifactId>
