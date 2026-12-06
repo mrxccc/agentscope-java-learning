@@ -298,6 +298,7 @@ git commit -m "day01: 跑通第一个 harness agent，验证状态落盘"
 | 第二轮记不住 | 两次 `call` 用了不同 `sessionId` | 对比 `RuntimeContext` 两处 |
 | 找不到 `agent_state.json` | 状态存储路径在 `~` 下不是项目里 | `ls C:\Users\xcc\.agentscope\state` |
 | `NoClassDefFoundError: reactor/...` | 只引了 core 没引 harness | 确认 harness 在依赖里 |
+| `不再支持源选项 5` | Maven 3.6.3 默认 compiler 插件 3.1，不认 `<release>` | 钉 `maven-compiler-plugin` 3.11.0（我已写进 pom，见 `docs/踩坑记录.md`） |
 
 ---
 
