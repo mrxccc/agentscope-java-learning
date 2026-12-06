@@ -85,7 +85,7 @@
                             <rules>
                                 <requireJavaVersion>
                                     <version>[21,)</version>
-                                    <message>本课程要求 JDK 21+。先执行 tools/use-jdk21.ps1 再 build。</message>
+                                    <message>本课程要求 JDK 21+。Maven 用的是 JAVA_HOME，先执行 tools/check-env.ps1 再 build。</message>
                                 </requireJavaVersion>
                             </rules>
                         </configuration>

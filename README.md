@@ -17,7 +17,7 @@
 ├── progress/
 │   └── 学习进度.md                ← 打卡表（我监督时看这张）
 ├── tools/
-│   └── use-jdk21.ps1              ← 当前窗口切 JDK 21
+│   └── check-env.ps1              ← 环境自检 + 修正（JAVA_HOME / PATH / 编码）
 ├── docs/
 │   └── 踩坑记录.md                ← 真实踩到的坑
 └── code/
@@ -36,7 +36,7 @@
 
 | 项 | 版本 | 说明 |
 | --- | --- | --- |
-| JDK | **21.0.4**（`C:\Program Files\Java\jdk-21`） | 课程基线。全局 `JAVA_HOME` 仍指向 17，不动它 |
+| JDK | **21.0.4**（`C:\Program Files\Java\jdk-21`） | 系统 `JAVA_HOME` 已指向 21 |
 | Maven | 3.6.3 | 必须显式钉 `maven-compiler-plugin` 3.11.0 |
 | git | 2.32.0 | 无要求 |
 
@@ -44,10 +44,23 @@
 
 ```powershell
 cd C:\Users\xcc\.dsh\bot\workspace\agentscope-java-learning
-. .\tools\use-jdk21.ps1
+. .\tools\check-env.ps1
 ```
 
 **注意前面是 `. `（点 + 空格）**，这是 dot-source，否则环境变量改了会丢。
+
+### ⚠️ 两套机制，别搞混
+
+系统 `JAVA_HOME` 已是 21，但 Windows 的 PATH 里 `jdk-17\bin` 还排在前面，所以：
+
+| 命令 | 看哪个变量 | 结果 |
+| --- | --- | --- |
+| `mvn compile` / `mvn -v` | `JAVA_HOME` | **21** ✅ |
+| `java -version` / `javac -version` | `PATH` | **17** ⚠️ |
+
+`check-env.ps1` 会把 PATH 里的 17 挪走并断言三处都是 21。
+
+另外：环境变量是**进程启动快照**。改系统设置后，新开窗口才自动生效，旧窗口必须重跑脚本。
 
 ### 为什么不用 JDK 17
 

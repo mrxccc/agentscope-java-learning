@@ -15,7 +15,8 @@
 
 ### AgentScope 侧验收
 
-- [ ] `. .\tools\use-jdk21.ps1` 后 `java -version` 是 21.0.4
+- [ ] `. .\tools\check-env.ps1` 输出「✅ 三处都是 JDK 21」
+- [ ] `javac -version` 是 21.0.4（不是 17）
 - [ ] `mvn compile` 成功（enforcer 没拦）
 - [ ] 第一轮 call 有回复
 - [ ] 第二轮能答出「你叫天宇，要准备 ReAct 分享」
@@ -70,6 +71,8 @@
 | 9 | 虚拟线程省的是什么 | ⬜ |
 | 10 | 虚拟线程里为何优先 ReentrantLock | ⬜ |
 | 11 | StructuredTaskScope 今天为何不能用 | ⬜ |
+| 12 | JAVA_HOME 是 21，为何 javac 可能是 17 | ⬜ |
+| 13 | 改了环境变量本窗口不生效的原因 | ⬜ |
 
 ---
 

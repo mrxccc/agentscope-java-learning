@@ -43,40 +43,92 @@
 
 ---
 
-## 1. 环境：你的机器已经配好了（5 分钟）
+## 1. 环境：先看清「两套 JDK 机制」（8 分钟）
 
-我已经查过你的机器：
+我已经查过你的机器，**注意这三行不是一回事**：
 
 ```
-JDK 17.0.12  ← JAVA_HOME 现在指向这个
-JDK 21.0.4   ← C:\Program Files\Java\jdk-21 已装好
-Maven 3.6.3
-git 2.32.0
+JAVA_HOME (系统级)  = C:\Program Files\Java\jdk-21\     ← ✅ 已经是 21
+PATH 里的 jdk-17    = C:\Program Files\Java\jdk-17\bin  ← ⚠️ 还排在前面
+Maven 3.6.3 / git 2.32.0
 ```
 
-**全局 `JAVA_HOME` 还是 17，我们不动它**（免得影响你其它老项目）。本课程用一个脚本在**当前窗口**切到 21：
+### 先搞清一件事：Maven 用 JAVA_HOME，裸敲 java 用 PATH
+
+这是 Windows 上最容易搞混的地方，**很多人以为改了 `JAVA_HOME` 就全好了，其实没有**：
+
+| 你敲的命令 | 它看哪个变量 | 你现在实际得到的版本 |
+| --- | --- | --- |
+| `mvn compile` | **`JAVA_HOME`** | **21** ✅ |
+| `mvn -v` 里的 "Java version" | **`JAVA_HOME`** | **21** ✅ |
+| `java -version` | **`PATH`** 里的第一个 `java.exe` | **17** ⚠️ |
+| `javac -version` | **`PATH`** | **17** ⚠️ |
+
+我刚在你机器上实测过：
+
+```
+JAVA_HOME = [C:\Program Files\Java\jdk-21\]
+javac     = C:\Program Files\Java\jdk-17\bin\javac.exe   ← PATH 决定
+mvn -v    = Java version: 21.0.4                          ← JAVA_HOME 决定
+```
+
+**这意味着什么？**
+
+- 你 `mvn compile` **已经走 21 了**，pom 里的 `release 21` 会生效
+- 但你手敲 `javac Foo.java` 编译出来的是 **17 的 class**，跑到 21 的 JVM 上没事，反过来的场景（17 跑 21 的）会炸
+- 所以「我以为我在 21 上」这件事，必须验证，不能假设
+
+### 新开窗口 vs 旧窗口
+
+环境变量是**进程启动时的快照**。你改系统 `JAVA_HOME` 之后：
+
+- **新开的 PowerShell 窗口** → 自动拿到 21，什么都不用做
+- **改之前就开着的窗口** → 还是 17，必须重新执行一次
+
+> 这就是为什么我给了你一个脚本，而不是让你每次手动设。**「我改了但没生效」90% 是这个原因。**
+
+### 每开窗口先跑这个（它会自己检查并修正）
 
 ```powershell
 cd C:\Users\xcc\.dsh\bot\workspace\agentscope-java-learning
-. .\tools\use-jdk21.ps1
+. .\tools\check-env.ps1
 ```
 
 看到这个就对了：
 
 ```
 JAVA_HOME = C:\Program Files\Java\jdk-21
-java      = java version "21.0.4" 2024-07-16 LTS
-maven     = Apache Maven 3.6.3 ...
+java      = C:\Program Files\Java\jdk-21\bin\java.exe
+javac     = C:\Program Files\Java\jdk-21\bin\javac.exe
+javac 版本 = javac 21.0.4
+maven 用之 JDK = Java version: 21.0.4, ...
+
+✅ 三处都是 JDK 21，可以开始。
 ```
+
+**这个脚本不只是「设置」，它会断言三处（JAVA_HOME / java / javac）都是 21，有一处不对就标红。**
+它把 PATH 里的 `jdk-17\bin` 挪走，所以裸敲 `javac` 也是 21 了。
 
 ### 这里有个必须理解的 PowerShell 坑
 
 ```powershell
-.\tools\use-jdk21.ps1       # ❌ 错：在子作用域跑，退出后 JAVA_HOME 又变回 17
-. .\tools\use-jdk21.ps1     # ✅ 对：dot-source，在当前作用域执行
+.\tools\check-env.ps1       # ❌ 错：在子作用域跑，退出后环境变量全丢
+. .\tools\check-env.ps1     # ✅ 对：dot-source，在当前作用域执行
 ```
 
 差别就在前面那个**点号加空格**。这是 PowerShell 的作用域规则，和 Java 的 `static` 完全不是一回事。
+
+**判断方法**：跑完立刻 `javac -version`。如果还是 17，说明你漏了点号。
+
+### 为什么不改全局 PATH 了
+
+本来可以帮你把系统 PATH 里的 `jdk-17\bin` 删掉，让全局彻底变成 21。但**我没动**，原因是：
+
+- 系统 PATH 是机器级的，删错了影响所有 Java 项目
+- 你机器上有 Tomcat 8.5、老项目，可能就是要 17
+- 脚本方案已经够用：新窗口开出来就是 21，旧窗口跑一下脚本也是 21
+
+> 工程判断：**能局部解决的事，不要动全局。** 这个原则在 D17（多副本的 IsolationScope）和 D20（灰度）会再出现一次。
 
 ### 为什么 pom 里加了 enforcer
 
@@ -85,11 +137,19 @@ maven     = Apache Maven 3.6.3 ...
 ```xml
 <requireJavaVersion>
     <version>[21,)</version>
-    <message>本课程要求 JDK 21+。先执行 tools/use-jdk21.ps1 再 build。</message>
+    <message>本课程要求 JDK 21+。先执行 tools/check-env.ps1 再 build。</message>
 </requireJavaVersion>
 ```
 
-**这是故意的。** 如果你忘了切 21 就直接 `mvn compile`，它会立刻失败并告诉你原因，而不是等到运行时报一个莫名其妙的 `UnsupportedClassVersionError`。
+**这是故意的。** 它检查的是 **Maven 正在用的那个 JDK**（也就是 `JAVA_HOME`）。
+
+因为 `JAVA_HOME` 现在是 21，所以正常情况下你**不会再看到这个报错**。但如果你哪天在某个 IDE 里配错了 JDK，或者环境变量被人改回去，它会在 build 期立刻拦住你：
+
+```
+[ERROR] Failed to enforce rule requireJavaVersion: 本课程要求 JDK 21+...
+```
+
+而不是让你跑到一半看到莫名其妙的 `UnsupportedClassVersionError`。
 
 > 工程习惯：**能在 build 期挂掉的错误，不要留到运行期。** 这条在 D6（权限）和 D17（多副本）会反复出现。
 
@@ -192,7 +252,7 @@ agent.call(new UserMessage("我叫什么？我今天要干什么？"), ctx).bloc
 
 ```powershell
 cd C:\Users\xcc\.dsh\bot\workspace\agentscope-java-learning
-. .\tools\use-jdk21.ps1
+. .\tools\check-env.ps1
 cd code\day01-first-agent
 mvn -q compile exec:java "-Dexec.mainClass=course.day01.FirstAgentJdk21" "-Dexec.args=--dry-run"
 ```
@@ -493,6 +553,11 @@ C:\Users\xcc\.agentscope\state\note-taker\         ← 状态（刻意在工作�
 10. 虚拟线程里为什么优先用 `ReentrantLock` 而不是 `synchronized`？
 11. `StructuredTaskScope` 今天为什么不能用？不加 `--enable-preview` 会报什么错？
 
+**环境侧（今天最值钱的一题）**
+
+12. 你的 `JAVA_HOME` 已经是 21 了，为什么 `javac -version` 可能还是 17？
+13. 什么情况下「我改了系统环境变量」但在这个窗口里不生效？怎么最快确认？
+
 ---
 
 ## 8. 复盘（21:50 前填完）
@@ -513,12 +578,14 @@ git commit -m "day01: 跑通 harness agent + record/文本块/虚拟线程"
 | --- | --- | --- |
 | `不再支持源选项 5` | Maven 3.6.3 默认 compiler 3.1，不认 `<release>` | 已修好（钉 3.11.0），别改回去 |
 | `ClassNotFoundException: StructuredTaskScope` | 用了预览 API | 今天不用它，D13 再说 |
-| enforcer 报 `RequireJavaVersion` | 没切 JDK 21 | `. .\tools\use-jdk21.ps1`（注意点号） |
-| `UnsupportedClassVersionError: 65` | 编译用 21、运行用 17 | 同一个窗口里切 21 再跑 |
+| enforcer 报 `RequireJavaVersion` | Maven 用的 JDK 不是 21（看 `JAVA_HOME`） | `. .\tools\check-env.ps1` |
+| `javac -version` 是 17，但 `mvn -v` 是 21 | **两套机制**：PATH 管裸命令，JAVA_HOME 管 Maven | `. .\tools\check-env.ps1` 会把 PATH 里的 17 挪走 |
+| `UnsupportedClassVersionError: 65` | 编译用 21、运行用 17 | 同一个窗口里跑 `check-env.ps1` 再试 |
 | `401 / invalid api key` | 环境变量没设或名字错 | `echo $env:DASHSCOPE_API_KEY` |
 | 第二轮记不住 | 两次 call 用了不同 sessionId | 对比两处 `RuntimeContext` |
-| 中文乱码 | 控制台 GBK | `chcp 65001`，或 `$env:JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8"` |
+| 中文乱码 | 控制台 GBK | `. .\tools\check-env.ps1`（内含 `chcp 65001`） |
 | 虚拟线程打印 `false` | 用了 `Thread.ofPlatform()` | 检查创建方式 |
+| 改了系统 `JAVA_HOME` 但没生效 | 环境变量是进程启动快照 | 开新窗口，或在本窗口跑 `check-env.ps1` |
 
 ---
 
