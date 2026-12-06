@@ -57,7 +57,7 @@ git 2.32.0
 **全局 `JAVA_HOME` 还是 17，我们不动它**（免得影响你其它老项目）。本课程用一个脚本在**当前窗口**切到 21：
 
 ```powershell
-cd C:\Users\xcc\.dsh\bot\workspace
+cd C:\Users\xcc\.dsh\bot\workspace\agentscope-java-learning
 . .\tools\use-jdk21.ps1
 ```
 
@@ -191,7 +191,7 @@ agent.call(new UserMessage("我叫什么？我今天要干什么？"), ctx).bloc
 **先跑自检（不需要 API key）**，确认 JDK 21 环境没问题：
 
 ```powershell
-cd C:\Users\xcc\.dsh\bot\workspace
+cd C:\Users\xcc\.dsh\bot\workspace\agentscope-java-learning
 . .\tools\use-jdk21.ps1
 cd code\day01-first-agent
 mvn -q compile exec:java "-Dexec.mainClass=course.day01.FirstAgentJdk21" "-Dexec.args=--dry-run"
@@ -500,7 +500,7 @@ C:\Users\xcc\.agentscope\state\note-taker\         ← 状态（刻意在工作�
 打开 `notes/day01-复盘.md`，填完四句 + 打分，然后：
 
 ```powershell
-cd C:\Users\xcc\.dsh\bot\workspace
+cd C:\Users\xcc\.dsh\bot\workspace\agentscope-java-learning
 git add -A
 git commit -m "day01: 跑通 harness agent + record/文本块/虚拟线程"
 ```

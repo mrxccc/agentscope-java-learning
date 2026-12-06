@@ -88,7 +88,7 @@
 ## 7. 打卡
 
 ```powershell
-cd C:\Users\xcc\.dsh\bot\workspace
+cd C:\Users\xcc\.dsh\bot\workspace\agentscope-java-learning
 git add -A
 git commit -m "day01: 跑通 harness agent + record/文本块/虚拟线程"
 ```

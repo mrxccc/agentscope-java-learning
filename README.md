@@ -43,7 +43,7 @@
 ### 每开一个新窗口，先执行
 
 ```powershell
-cd C:\Users\xcc\.dsh\bot\workspace
+cd C:\Users\xcc\.dsh\bot\workspace\agentscope-java-learning
 . .\tools\use-jdk21.ps1
 ```
 
