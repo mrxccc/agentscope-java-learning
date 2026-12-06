@@ -1,0 +1,28 @@
+# Maven
+target/
+!.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+
+# AgentScope 运行时产物（工作区内容 + 状态，故意不入库）
+.agentscope/
+**/workspace/AGENTS.md
+**/workspace/MEMORY.md
+**/workspace/memory/
+**/workspace/agents/
+logs/
+*.log
+
+# 临时文件
+_tmp*
+*.tmp
+.DS_Store
+Thumbs.db
