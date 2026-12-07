@@ -514,18 +514,53 @@ java.util.concurrent.StructuredTaskScope 是预览 API，默认情况下处于�
 
 ## 5. 验收：必须看到两棵树（10 分钟）
 
-跑完后**必须**看到：
+跑完后**必须**看到（这是这台机器上**实际**跑出来的结构，比课件原先写的多一层）：
 
 ```
-code/day01-first-agent/.agentscope/workspace/     ← 工作区（agent 的"内容"）
-├── AGENTS.md                                      ← 人格文件
-└── agents/note-taker/sessions/                    ← raw 对话日志 jsonl（永不压缩）
+code/day01-first-agent/.agentscope/workspace/       ← 工作区（agent 的"内容"）
+└── alice/                                          ← ⚠️ 按 userId 分目录
+    ├── MEMORY.md                                   ← 长期记忆（自动提炼）
+    ├── memory/2026-12-07.md                        ← 事实流水账
+    ├── agents/note-taker/sessions/
+    │   ├── jdk21-session.jsonl                     ← raw 对话日志（永不压缩）
+    │   └── jdk21-session.log.jsonl
+    └── default/note-taker/jdk21-session/events/
+        ├── 0-4-133143bf.jsonl                      ← 事件流分段
+        └── 5-6-94d2d807.jsonl
 
-C:\Users\xcc\.agentscope\state\note-taker\         ← 状态（刻意在工作区之外）
-└── alice/jdk21-session/agent_state.json
+C:\Users\xcc\.agentscope\state\note-taker\          ← 状态（刻意在工作区之外）
+├── alice/jdk21-session/agent_state.json            ← ✅ 这个才是关键
+└── dS3.../cy3.../agent_state.json                  ← 虚拟线程那三个会话
 ```
 
-### 为什么必须分开？想 30 秒再看
+### ⚠️ 这里有个和官方文档不一致的地方，值得记住
+
+课件原先（照着指南写的）说工作区是：
+
+```
+workspace/
+├── AGENTS.md
+└── agents/note-taker/sessions/
+```
+
+**实际跑出来不是这样。** 真实结构是：
+
+```
+workspace/
+└── alice/                      ← 多了一层 userId
+    ├── MEMORY.md
+    ├── memory/
+    └── agents/note-taker/sessions/
+```
+
+**为什么**：多租户隔离。工作区是**按 userId 分目录**的，这样 alice 和 bob 的文件天然不互相踩。你上面看到 `u-小美/`、`u-老王/` 就是虚拟线程那三个用户各自的工作区。
+
+`AGENTS.md` 也确实没自动生成 —— 需要你自己建（框架给的是 warning：`Workspace directory does not exist ... Please create it and add AGENTS.md`）。
+
+> **教训**：文档写的是「设计意图」，实际跑出来才算数。**「跑一遍看真实结构」这件事，比读十遍文档有用。**
+> 这也是我今天陪你学的方式：不是我讲你听，而是我先把坑踩一遍，再告诉你哪里有坑。
+
+### 为什么状态要和工作区分开？想 30 秒再看
 
 > 工作区是「agent 看到的东西」，状态是「agent 记住的东西」。
 > 工作区可以给人编辑（改 AGENTS.md 立刻生效），状态是框架自己管的产物。
@@ -533,11 +568,19 @@ C:\Users\xcc\.agentscope\state\note-taker\         ← 状态（刻意在工作�
 
 ### 硬核验收（三道，全过才发 D2）
 
-**① 状态真的落盘**
+**① 状态真的落盘** —— 今天已经帮你验过了
 
-把 `FirstAgentJdk21.java` 里第一轮那句 `agent.call(...)` 注释掉，重跑。
+把 `FirstAgentJdk21.java` 里第一轮那句 `agent.call(...)` 包成 `if(false)`，重跑。
 
-还能答出「你叫天宇，要准备 ReAct 分享」→ 状态真的在磁盘上，不是内存里蒙的。
+**实测结果**（2026-12-07 22:03 在这台机器上跑出来的）：
+
+```
+学习者: 天宇 → 准备一个关于 ReAct 的技术分享
+=== 第二轮（验证记忆落盘）===
+你叫天宇；今天你要准备一个关于 ReAct 的技术分享。   ← 第一轮根本没跑，它还是记得
+```
+
+**这就是状态真的在磁盘上的铁证。** 不是内存里蒙的，是 `agent_state.json` 里存着。
 
 **② 文本块缩进实验**
 
