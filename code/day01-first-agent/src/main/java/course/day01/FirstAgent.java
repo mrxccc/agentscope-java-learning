@@ -22,7 +22,7 @@ import java.nio.file.Paths;
 public class FirstAgent {
 
     public static void main(String[] args) {
-        String model = System.getenv().getOrDefault("AGENTSCOPE_MODEL", "dashscope:qwen-plus");
+        String model = System.getenv().getOrDefault("AGENTSCOPE_MODEL", "deepseek:deepseek-chat");
         System.out.println("使用模型: " + model);
 
         HarnessAgent agent = HarnessAgent.builder()

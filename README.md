@@ -49,6 +49,24 @@ cd C:\Users\xcc\.dsh\bot\workspace\agentscope-java-learning
 
 **注意前面是 `. `（点 + 空格）**，这是 dot-source，否则环境变量改了会丢。
 
+### 模型：默认 DeepSeek
+
+课程所有代码默认 `deepseek:deepseek-chat`，需要一个 key：
+
+```powershell
+$env:DEEPSEEK_API_KEY = "sk-xxxx"
+# 永久：重开窗口生效
+[Environment]::SetEnvironmentVariable("DEEPSEEK_API_KEY", "sk-xxxx", "User")
+```
+
+换模型只设 `AGENTSCOPE_MODEL`，不改代码：
+
+```powershell
+$env:AGENTSCOPE_MODEL = "dashscope:qwen-plus"
+```
+
+⚠️ DeepSeek 没有独立 artifact，它在 `agentscope-extensions-model-openai` 包里（该包同时含 openai / deepseek / kimi / glm / minimax 五个 provider）。
+
 ### ⚠️ 两套机制，别搞混
 
 系统 `JAVA_HOME` 已是 21，但 Windows 的 PATH 里 `jdk-17\bin` 还排在前面，所以：

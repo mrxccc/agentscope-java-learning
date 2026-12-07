@@ -168,35 +168,66 @@ pom 里已显式钉死 `2.0.5`。**永远不要让 Maven 帮你选「最新」�
 
 ## 2. API Key（5 分钟）
 
+**本课程默认用 DeepSeek**：`deepseek:deepseek-chat`。代码里已经写死这个默认值，你只要配一个 key。
+
 `ModelRegistry` 用 `"<provider>:<model>"` 解析模型，并自动读环境变量：
 
-| provider | 环境变量 |
-| --- | --- |
-| `dashscope` | `DASHSCOPE_API_KEY` |
-| `deepseek` | `DEEPSEEK_API_KEY` |
-| `openai` | `OPENAI_API_KEY` |
-| `anthropic` | `ANTHROPIC_API_KEY` |
-| `ollama` | `OLLAMA_BASE_URL`（本地无 key） |
+| provider | 环境变量 | 说明 |
+| --- | --- | --- |
+| **`deepseek`** | **`DEEPSEEK_API_KEY`** | **本课程默认** |
+| `openai` | `OPENAI_API_KEY` | |
+| `glm` | `ZHIPUAI_API_KEY` | |
+| `kimi` | `MOONSHOT_API_KEY` | |
+| `dashscope` | `DASHSCOPE_API_KEY` | |
+| `anthropic` | `ANTHROPIC_API_KEY` | |
+| `ollama` | `OLLAMA_BASE_URL`（本地无 key） | |
 
-三个选项，按你手上有什么选：
+### ⚠️ 一个真实的坑：DeepSeek 没有单独的 artifact
 
-- 有 DashScope（阿里百炼）→ `dashscope:qwen-plus`，最稳
-- 有 DeepSeek → `deepseek:deepseek-chat`，便宜
-- 都没有 → 装 Ollama 跑 `ollama:qwen2.5:7b`，免费但慢
+我去 Maven Central 查过：
+
+```
+agentscope-extensions-model-deepseek  →  不存在
+agentscope-extensions-model-openai    →  ✅ 2.0.5
+```
+
+打开 openai 那个 jar 才看到，里面装了**五个** provider：
+
+```
+META-INF/services/io.agentscope.core.model.spi.ModelProvider
+  io.agentscope.extensions.model.openai.OpenAIModelProvider
+  io.agentscope.extensions.model.openai.compat.deepseek.DeepSeekModelProvider   ← 在这里
+  io.agentscope.extensions.model.openai.compat.kimi.KimiModelProvider
+  io.agentscope.extensions.model.openai.compat.glm.GLMModelProvider
+  io.agentscope.extensions.model.openai.compat.minimax.MiniMaxModelProvider
+```
+
+因为 DeepSeek / Kimi / GLM / MiniMax 都兼容 OpenAI 协议，所以做成一个包里的 compat 实现。
+
+**所以 pom 引的是 `agentscope-extensions-model-openai`**，不是 `-deepseek`。引错会报 `Failed to create model for id: deepseek:...`（找不到 provider），而不是报 key 错——这个区别很重要，排查时别往 key 上找。
+
+### 配 key
 
 ```powershell
 # 当前窗口
-$env:DASHSCOPE_API_KEY = "sk-xxxx"
+$env:DEEPSEEK_API_KEY = "sk-xxxx"
 
-# 永久（推荐）
-[Environment]::SetEnvironmentVariable("DASHSCOPE_API_KEY", "sk-xxxx", "User")
+# 永久（推荐，别每次重设）
+[Environment]::SetEnvironmentVariable("DEEPSEEK_API_KEY", "sk-xxxx", "User")
 ```
 
-换模型不用改代码，只要设环境变量 `AGENTSCOPE_MODEL`：
+> 永久设置后要**重开窗口**才生效（环境变量是进程启动快照）。老窗口跑 `. .\tools\check-env.ps1` 也不会补这个变量。
+
+### 想换模型
+
+不用改代码，设环境变量就行：
 
 ```powershell
-$env:AGENTSCOPE_MODEL = "deepseek:deepseek-chat"
+$env:AGENTSCOPE_MODEL = "dashscope:qwen-plus"   # 换阿里的
+$env:AGENTSCOPE_MODEL = "kimi:moonshot-v1-8k"   # 换月之暗面
 ```
+
+但换了 provider 得同时有对应的 key 和对应的 jar（比如换 dashscope 就要在 pom 里加 dashscope 依赖）。
 
 > 🔒 key 直接输你自己终端，别发给我。
 
@@ -293,7 +324,7 @@ mvn -q exec:java "-Dexec.mainClass=course.day01.FirstAgentJdk21"
 ### 3.5 预期输出
 
 ```
-使用模型: dashscope:qwen-plus
+使用模型: deepseek:deepseek-chat
 学习者: 天宇 → 准备一个关于 ReAct 的技术分享
 
 === 第一轮 ===
@@ -581,7 +612,8 @@ git commit -m "day01: 跑通 harness agent + record/文本块/虚拟线程"
 | enforcer 报 `RequireJavaVersion` | Maven 用的 JDK 不是 21（看 `JAVA_HOME`） | `. .\tools\check-env.ps1` |
 | `javac -version` 是 17，但 `mvn -v` 是 21 | **两套机制**：PATH 管裸命令，JAVA_HOME 管 Maven | `. .\tools\check-env.ps1` 会把 PATH 里的 17 挪走 |
 | `UnsupportedClassVersionError: 65` | 编译用 21、运行用 17 | 同一个窗口里跑 `check-env.ps1` 再试 |
-| `401 / invalid api key` | 环境变量没设或名字错 | `echo $env:DASHSCOPE_API_KEY` |
+| `401 / invalid api key` | 环境变量没设或名字错 | `echo $env:DEEPSEEK_API_KEY` |
+| `Failed to create model for id: deepseek:...` | 引错了 artifact（DeepSeek 在 openai 包里） | pom 引 `agentscope-extensions-model-openai` |
 | 第二轮记不住 | 两次 call 用了不同 sessionId | 对比两处 `RuntimeContext` |
 | 中文乱码 | 控制台 GBK | `. .\tools\check-env.ps1`（内含 `chcp 65001`） |
 | 虚拟线程打印 `false` | 用了 `Thread.ofPlatform()` | 检查创建方式 |

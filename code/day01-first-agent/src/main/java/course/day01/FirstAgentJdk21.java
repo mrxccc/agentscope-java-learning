@@ -57,7 +57,7 @@ public class FirstAgentJdk21 {
         // 无 key 也能跑的自检：只验证 JDK 21 三件套 + 环境，不调模型
         boolean dryRun = args.length > 0 && "--dry-run".equals(args[0]);
 
-        String model = System.getenv().getOrDefault("AGENTSCOPE_MODEL", "dashscope:qwen-plus");
+        String model = System.getenv().getOrDefault("AGENTSCOPE_MODEL", "deepseek:deepseek-chat");
         Learner learner = new Learner("天宇", "准备一个关于 ReAct 的技术分享");
 
         System.out.println("使用模型: " + model);
@@ -69,8 +69,8 @@ public class FirstAgentJdk21 {
         }
 
         String keyVar = switch (model.substring(0, model.indexOf(':'))) {
-            case "dashscope" -> "DASHSCOPE_API_KEY";
             case "deepseek" -> "DEEPSEEK_API_KEY";
+            case "dashscope" -> "DASHSCOPE_API_KEY";
             case "openai" -> "OPENAI_API_KEY";
             case "anthropic" -> "ANTHROPIC_API_KEY";
             case "gemini" -> "GEMINI_API_KEY";

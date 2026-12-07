@@ -37,10 +37,15 @@
             <artifactId>agentscope-harness</artifactId>
         </dependency>
 
-        <!-- 模型提供商是独立模块，用哪个引哪个 -->
+        <!--
+          模型提供商是独立模块，用哪个引哪个。
+          注意：DeepSeek 没有单独的 artifact，它在 openai 扩展包里
+          （io/agentscope/extensions/model/openai/compat/deepseek/DeepSeekModelProvider）。
+          这个包同时还带 openai / kimi / glm / minimax 四个 provider。
+        -->
         <dependency>
             <groupId>io.agentscope</groupId>
-            <artifactId>agentscope-extensions-model-dashscope</artifactId>
+            <artifactId>agentscope-extensions-model-openai</artifactId>
         </dependency>
 
         <!--
