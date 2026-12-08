@@ -43,73 +43,110 @@
 
 ---
 
-## 1. 环境：先看清「两套 JDK 机制」（8 分钟）
+## 1. 环境：两套机制，怎么收成一套（8 分钟）
 
-我已经查过你的机器，**注意这三行不是一回事**：
+先说结论，你现在机器上的真实状态：
 
 ```
-JAVA_HOME (系统级)  = C:\Program Files\Java\jdk-21\     ← ✅ 已经是 21
-PATH 里的 jdk-17    = C:\Program Files\Java\jdk-17\bin  ← ⚠️ 还排在前面
-Maven 3.6.3 / git 2.32.0
+JAVA_HOME = C:\Program Files\Java\jdk-21
+PATH      = %JAVA_HOME%\bin;...        ← 注意这里用了变量引用
+java      = 21.0.4
+javac     = 21.0.4
+mvn       = 21.0.4
 ```
 
-### 先搞清一件事：Maven 用 JAVA_HOME，裸敲 java 用 PATH
+**四处一致，都是 21。** 但这不是天然就这样的 —— 你这台机器之前是坏的，而且坏得很典型。
 
-这是 Windows 上最容易搞混的地方，**很多人以为改了 `JAVA_HOME` 就全好了，其实没有**：
+### 1.1 先理解「两套机制」
 
-| 你敲的命令 | 它看哪个变量 | 你现在实际得到的版本 |
+Windows 上跟 Java 版本有关的，是**两条互不相干的路径**：
+
+| 你敲的命令 | 它看哪个 | 为什么 |
 | --- | --- | --- |
-| `mvn compile` | **`JAVA_HOME`** | **21** ✅ |
-| `mvn -v` 里的 "Java version" | **`JAVA_HOME`** | **21** ✅ |
-| `java -version` | **`PATH`** 里的第一个 `java.exe` | **17** ⚠️ |
-| `javac -version` | **`PATH`** | **17** ⚠️ |
+| `mvn compile` / `mvn -v` | **`JAVA_HOME`** | Maven 启动脚本主动读这个变量 |
+| `java` / `javac` | **`PATH`** 里第一个命中的 exe | Windows 只按 PATH 顺序找文件 |
 
-我刚在你机器上实测过：
+**Windows 从不读 `JAVA_HOME` 去解析命令。** 只有 Maven / Gradle / Tomcat 这类工具自己读。
+
+所以「我改了 `JAVA_HOME`，为什么 `java` 还是老的？」—— 因为 `java` 根本不看它。
+
+### 1.2 你机器当时到底坏在哪（真实案例）
+
+修之前查出来的状态，是个很典型的组合故障：
 
 ```
-JAVA_HOME = [C:\Program Files\Java\jdk-21\]
-javac     = C:\Program Files\Java\jdk-17\bin\javac.exe   ← PATH 决定
-mvn -v    = Java version: 21.0.4                          ← JAVA_HOME 决定
+JAVA_HOME = C:\Program Files\Java\jdk-21        ← 已经是 21（Maven 走这个，所以 mvn 正常）
+PATH 里第 1 条：C:\Program Files\Java\jdk-17     ← ⚠️ 少了 \bin！
+PATH 里还有：...\Oracle\Java\javapath            ← ⚠️ 这个目录里是 JRE 1.8
 ```
 
-**这意味着什么？**
+于是出现了三个互相矛盾的版本：
 
-- 你 `mvn compile` **已经走 21 了**，pom 里的 `release 21` 会生效
-- 但你手敲 `javac Foo.java` 编译出来的是 **17 的 class**，跑到 21 的 JVM 上没事，反过来的场景（17 跑 21 的）会炸
-- 所以「我以为我在 21 上」这件事，必须验证，不能假设
+```
+java  -version  →  1.8.0_231     ← 被 javapath 抢到（PATH 里 jdk-17 那条没有 \bin，命中不了）
+javac -version  →  找不到命令     ← 因为 jdk-17 那条少了 \bin，javac 根本没进 PATH
+mvn   -v        →  Java 21.0.4   ← JAVA_HOME 是 21，Maven 用它
+```
 
-### 新开窗口 vs 旧窗口
+**这就是「我以为我在 21 上」的典型陷阱。** 三个命令，三个答案。
 
-环境变量是**进程启动时的快照**。你改系统 `JAVA_HOME` 之后：
+> 记住这两个坑：
+> - PATH 里写的是**目录**，少写了 `\bin` 就等于没写
+> - 老 JDK 安装会塞一个 `javapath` 目录进 PATH，里面是 JRE 不是 JDK，且版本很旧
 
-- **新开的 PowerShell 窗口** → 自动拿到 21，什么都不用做
-- **改之前就开着的窗口** → 还是 17，必须重新执行一次
+### 1.3 怎么修：让 PATH 引用 JAVA_HOME
 
-> 这就是为什么我给了你一个脚本，而不是让你每次手动设。**「我改了但没生效」90% 是这个原因。**
+最直接的修法是往 PATH 里再写一条 `C:\Program Files\Java\jdk-21\bin`。但那样有个后患：
 
-### 每开窗口先跑这个（它会自己检查并修正）
+```
+改 JDK 版本时要改两处 → 总有一天会漏一处
+```
+
+**更好的做法是让 PATH 引用变量：**
+
+```
+PATH 里写  %JAVA_HOME%\bin
+而不是写   C:\Program Files\Java\jdk-21\bin
+```
+
+这样 `JAVA_HOME` 成了**唯一的事实来源**：
+
+```
+以后换 JDK 25：
+  [Environment]::SetEnvironmentVariable('JAVA_HOME','C:\...\jdk-25','Machine')
+  重开窗口 ← 完事，PATH 一个字都不用动
+```
+
+> ⚠️ **Windows 的关键限制**：Machine 级 PATH 里的 `%VAR%` **只能展开 Machine 级变量**。
+> 如果你的 `JAVA_HOME` 只在 User 级设置，`%JAVA_HOME%` 在 Machine PATH 里会原样保留、不展开，Java 直接找不到。
+> 所以本课程要求 `JAVA_HOME` 必须设在 **Machine 级**。
+
+### 1.4 每开窗口先跑这个
 
 ```powershell
 cd C:\Users\xcc\.dsh\bot\workspace\agentscope-java-learning
 . .\tools\check-env.ps1
 ```
 
+它做两件事：**验证**四处是否一致，以及在你拿到的是旧窗口时**自动修正**。
+
 看到这个就对了：
 
 ```
-JAVA_HOME = C:\Program Files\Java\jdk-21
-java      = C:\Program Files\Java\jdk-21\bin\java.exe
-javac     = C:\Program Files\Java\jdk-21\bin\javac.exe
-javac 版本 = javac 21.0.4
-maven 用之 JDK = Java version: 21.0.4, ...
+【JDK】
+  JAVA_HOME = C:\Program Files\Java\jdk-21
+  java      = C:\Program Files\Java\jdk-21\bin\java.exe
+  javac     = C:\Program Files\Java\jdk-21\bin\javac.exe
+  javac 版本 = javac 21.0.4
+  maven 用之 = Java version: 21.0.4, ...
 
-✅ 三处都是 JDK 21，可以开始。
+【模型 key】
+  ✅ DEEPSEEK_API_KEY 已设置
+
+✅ 环境就绪，可以开始。
 ```
 
-**这个脚本不只是「设置」，它会断言三处（JAVA_HOME / java / javac）都是 21，有一处不对就标红。**
-它把 PATH 里的 `jdk-17\bin` 挪走，所以裸敲 `javac` 也是 21 了。
-
-### 这里有个必须理解的 PowerShell 坑
+### 1.5 有个必须理解的 PowerShell 坑
 
 ```powershell
 .\tools\check-env.ps1       # ❌ 错：在子作用域跑，退出后环境变量全丢
@@ -118,17 +155,32 @@ maven 用之 JDK = Java version: 21.0.4, ...
 
 差别就在前面那个**点号加空格**。这是 PowerShell 的作用域规则，和 Java 的 `static` 完全不是一回事。
 
-**判断方法**：跑完立刻 `javac -version`。如果还是 17，说明你漏了点号。
+**判断方法**：跑完立刻 `javac -version`。如果还是老版本，说明你漏了点号。
 
-### 为什么不改全局 PATH 了
+### 1.6 还有个坑：环境变量是进程快照
 
-本来可以帮你把系统 PATH 里的 `jdk-17\bin` 删掉，让全局彻底变成 21。但**我没动**，原因是：
+改系统环境变量之后：
 
-- 系统 PATH 是机器级的，删错了影响所有 Java 项目
-- 你机器上有 Tomcat 8.5、老项目，可能就是要 17
-- 脚本方案已经够用：新窗口开出来就是 21，旧窗口跑一下脚本也是 21
+- **新开的窗口** → 拿到新值
+- **改之前就开着的窗口** → 还是旧值，必须重开
 
-> 工程判断：**能局部解决的事，不要动全局。** 这个原则在 D17（多副本的 IsolationScope）和 D20（灰度）会再出现一次。
+> 「我改了但没生效」的问题，90% 是这个原因。
+
+`check-env.ps1` 会处理这种情况 —— 它从注册表重建 PATH 并**手动展开 `%JAVA_HOME%`**（因为 PowerShell 直接赋值不会展开变量引用），所以你哪怕在老窗口里跑，也能修好。
+
+### 1.7 顺手记一个脚本设计原则
+
+我第一版 `check-env.ps1` 是**在现有 PATH 上追加**。结果反复执行后 PATH 变成了：
+
+```
+C:\...\jdk-21\bin;C:\...\maven\binC:\Windows\System32C:\...\maven\bin...
+```
+
+**缺分号、重复三遍**，`mvn` 直接找不到。
+
+修法：**每次从系统环境重建，不在自己的输出上累加。**
+
+> 工程原则：**脚本必须幂等** —— 跑一次和跑十次结果一样。这条在 D17（状态存储）、D20（滚动重启）会再出现。
 
 ### 为什么 pom 里加了 enforcer
 
@@ -627,10 +679,11 @@ workspace/
 10. 虚拟线程里为什么优先用 `ReentrantLock` 而不是 `synchronized`？
 11. `StructuredTaskScope` 今天为什么不能用？不加 `--enable-preview` 会报什么错？
 
-**环境侧（今天最值钱的一题）**
+**环境侧（今天最值钱的三题）**
 
-12. 你的 `JAVA_HOME` 已经是 21 了，为什么 `javac -version` 可能还是 17？
-13. 什么情况下「我改了系统环境变量」但在这个窗口里不生效？怎么最快确认？
+12. `JAVA_HOME` 是 21，为什么 `java -version` 可能还是 1.8？两个变量分别管什么？
+13. PATH 里写 `C:\Program Files\Java\jdk-17` 和写 `C:\Program Files\Java\jdk-17\bin`，差别是什么？
+14. 为什么 PATH 里写 `%JAVA_HOME%\bin` 比写死完整路径好？它有什么限制？
 
 ---
 
@@ -653,7 +706,9 @@ git commit -m "day01: 跑通 harness agent + record/文本块/虚拟线程"
 | `不再支持源选项 5` | Maven 3.6.3 默认 compiler 3.1，不认 `<release>` | 已修好（钉 3.11.0），别改回去 |
 | `ClassNotFoundException: StructuredTaskScope` | 用了预览 API | 今天不用它，D13 再说 |
 | enforcer 报 `RequireJavaVersion` | Maven 用的 JDK 不是 21（看 `JAVA_HOME`） | `. .\tools\check-env.ps1` |
-| `javac -version` 是 17，但 `mvn -v` 是 21 | **两套机制**：PATH 管裸命令，JAVA_HOME 管 Maven | `. .\tools\check-env.ps1` 会把 PATH 里的 17 挪走 |
+| `javac -version` 报「找不到命令」 | PATH 里那条 JDK 目录少了 `\bin` | 现在 PATH 是 `%JAVA_HOME%\bin`，不会再有这问题；老窗口跑 `check-env.ps1` |
+| `java -version` 是 1.8，但 `mvn -v` 是 21 | PATH 里 `javapath` 被 JRE 1.8 占用 | 已从 PATH 删除；老窗口跑 `check-env.ps1` |
+| 三个命令三个版本 | 两套机制（PATH 管裸命令，JAVA_HOME 管 Maven）+ 坏条目 | `. .\tools\check-env.ps1` |
 | `UnsupportedClassVersionError: 65` | 编译用 21、运行用 17 | 同一个窗口里跑 `check-env.ps1` 再试 |
 | `401 / invalid api key` | 环境变量没设或名字错 | `echo $env:DEEPSEEK_API_KEY` |
 | `Failed to create model for id: deepseek:...` | 引错了 artifact（DeepSeek 在 openai 包里） | pom 引 `agentscope-extensions-model-openai` |

@@ -36,7 +36,7 @@
 
 | 项 | 版本 | 说明 |
 | --- | --- | --- |
-| JDK | **21.0.4**（`C:\Program Files\Java\jdk-21`） | 系统 `JAVA_HOME` 已指向 21 |
+| JDK | **21.0.4**（`C:\Program Files\Java\jdk-21`） | `JAVA_HOME` 设在 Machine 级；PATH 用 `%JAVA_HOME%\bin` 引用它 |
 | Maven | 3.6.3 | 必须显式钉 `maven-compiler-plugin` 3.11.0 |
 | git | 2.32.0 | 无要求 |
 
@@ -67,18 +67,47 @@ $env:AGENTSCOPE_MODEL = "dashscope:qwen-plus"
 
 ⚠️ DeepSeek 没有独立 artifact，它在 `agentscope-extensions-model-openai` 包里（该包同时含 openai / deepseek / kimi / glm / minimax 五个 provider）。
 
-### ⚠️ 两套机制，别搞混
+### 环境：PATH 引用 JAVA_HOME
 
-系统 `JAVA_HOME` 已是 21，但 Windows 的 PATH 里 `jdk-17\bin` 还排在前面，所以：
+跟 Java 版本有关的是**两条互不相干的路径**：
 
-| 命令 | 看哪个变量 | 结果 |
+| 命令 | 看哪个 | 说明 |
 | --- | --- | --- |
-| `mvn compile` / `mvn -v` | `JAVA_HOME` | **21** ✅ |
-| `java -version` / `javac -version` | `PATH` | **17** ⚠️ |
+| `mvn compile` / `mvn -v` | `JAVA_HOME` | Maven 启动脚本主动读 |
+| `java` / `javac` | `PATH` | Windows 按顺序找 exe，**不读 JAVA_HOME** |
 
-`check-env.ps1` 会把 PATH 里的 17 挪走并断言三处都是 21。
+本仓库已把系统 PATH 里的 JDK 条目统一改成一条变量引用：
 
-另外：环境变量是**进程启动快照**。改系统设置后，新开窗口才自动生效，旧窗口必须重跑脚本。
+```
+%JAVA_HOME%\bin
+```
+
+好处：**换 JDK 只改 `JAVA_HOME` 一处，PATH 一个字都不用动。**
+
+```powershell
+# 换 JDK 25
+[Environment]::SetEnvironmentVariable('JAVA_HOME','C:\Program Files\Java\jdk-25','Machine')
+# 重开窗口即可
+```
+
+> ⚠️ Windows 限制：Machine PATH 里的 `%VAR%` 只能展开 **Machine 级**变量。
+> 所以 `JAVA_HOME` 必须设在 Machine 级，否则 `%JAVA_HOME%` 不展开，java 直接找不到。
+
+**另外**：环境变量是**进程启动快照**。改系统设置后新开窗口才生效，旧窗口要跑 `check-env.ps1`。
+
+### 修复历史（这台机器踩过的坑，值得一读）
+
+修之前 `java` / `javac` / `mvn` 给出了三个不同答案：
+
+```
+java  -version  →  1.8.0_231      ← PATH 里 javapath 是 JRE 1.8
+javac -version  →  找不到命令      ← PATH 里 jdk-17 那条少了 \bin
+mvn   -v        →  Java 21.0.4    ← JAVA_HOME 是 21
+```
+
+两个坑：**PATH 里少写 `\bin` 等于没写**；**老 JDK 塞的 `javapath` 是 JRE 不是 JDK**。
+
+修复脚本：`tools/fix-path-admin.ps1`（清理坏条目）、`tools/use-java-home.ps1`（改用变量引用）。
 
 ### 为什么不用 JDK 17
 
