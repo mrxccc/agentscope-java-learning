@@ -24,27 +24,31 @@ $javacExe = (Get-Command javac -ErrorAction SilentlyContinue).Source
 if ($javaExe -notmatch 'jdk-21' -or $javacExe -notmatch 'jdk-21') {
     Write-Host "本窗口的 PATH 是旧的（改系统设置之前开的窗口），正在修正…" -ForegroundColor Yellow
 
-    # 从系统环境重建，不在当前值上累加（避免反复执行时重复累积）
+    # ⚠️ 注册表里的 Machine PATH 现在存的是 %JAVA_HOME%\bin（变量引用），
+    # 直接赋给 $env:PATH 不会展开，Java 会找不到。所以要手动展开。
+    $jh = [Environment]::GetEnvironmentVariable('JAVA_HOME', 'Machine')
+    if (-not $jh) { $jh = $jdk21 }
+
     $base = @()
     foreach ($scope in @('Machine', 'User')) {
         $v = [Environment]::GetEnvironmentVariable('PATH', $scope)
-        if ($v) { $base += ($v -split ';') }
+        if ($v) {
+            # 展开 %VAR% 形式（只处理 JAVA_HOME，够了）
+            $v = $v -replace '%JAVA_HOME%', $jh
+            $base += ($v -split ';')
+        }
     }
-    $filtered = $base | Where-Object {
-        $_ -ne '' -and
-        $_ -notmatch '\\jdk-17$' -and
-        $_ -notmatch '\\jdk-17\\bin' -and
-        $_ -notmatch 'Oracle\\Java\\javapath'
-    }
+
     # 去重保序
     $seen = @{}
     $clean = @()
-    foreach ($p in $filtered) {
+    foreach ($p in $base) {
+        if ($p -eq '') { continue }
         $k = $p.ToLower()
         if (-not $seen.ContainsKey($k)) { $seen[$k] = $true; $clean += $p }
     }
     $env:PATH = $clean -join ';'
-    $env:JAVA_HOME = $jdk21
+    $env:JAVA_HOME = $jh
     $fixed += 'PATH / JAVA_HOME'
 }
 
