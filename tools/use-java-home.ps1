@@ -22,6 +22,7 @@ if (-not (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Securit
 }
 
 $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+$sub = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
 $jdk21 = 'C:\Program Files\Java\jdk-21'
 $ref = '%JAVA_HOME%\bin'
 
@@ -34,8 +35,12 @@ if (-not (Test-Path (Join-Path $jdk21 'bin\javac.exe'))) {
 [Environment]::SetEnvironmentVariable('JAVA_HOME', $jdk21, 'Machine')
 Write-Host "JAVA_HOME (Machine) = $jdk21" -ForegroundColor Green
 
-# ---------- 2. 备份 ----------
-$raw = (Get-ItemProperty $key -Name Path).Path
+# ---------- 2. 备份 + 读原始值 ----------
+# ⚠️ 不能用 (Get-ItemProperty ...).Path —— 它返回的是【已展开】的值，
+#    再写回去就会把 %JAVA_HOME% 变成硬编码路径。
+$rkRead = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub)
+$raw = $rkRead.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+$rkRead.Close()
 $backup = "$env:USERPROFILE\PATH-backup-$(Get-Date -Format yyyyMMdd-HHmmss).txt"
 $raw | Out-File -FilePath $backup -Encoding UTF8
 Write-Host "已备份 PATH 到: $backup" -ForegroundColor DarkGray
@@ -63,10 +68,16 @@ if ($newPath.Length -gt 2047) {
     exit 1
 }
 
-[Environment]::SetEnvironmentVariable('PATH', $newPath, 'Machine')
+# ⚠️ 关键坑：不能用 [Environment]::SetEnvironmentVariable('PATH', ...)
+#    它永远写成 REG_SZ（普通字符串），%JAVA_HOME% 不会被展开 → java 找不到
+#    必须用 Registry.SetValue 并指定 ExpandString
+$rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub, $true)
+$rk.SetValue('Path', $newPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+$kind = $rk.GetValueKind('Path')
+$rk.Close()
 
 Write-Host ""
-Write-Host "✅ 已更新" -ForegroundColor Green
+Write-Host "✅ 已更新（PATH 类型 = $kind）" -ForegroundColor Green
 Write-Host ""
 Write-Host "新的 JAVA_HOME 相关条目:" -ForegroundColor Green
 ($newPath -split ';') | Where-Object { $_ -match 'JAVA_HOME|jdk|javapath' } | ForEach-Object { Write-Host "  $_" }

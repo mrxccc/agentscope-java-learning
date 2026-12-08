@@ -18,24 +18,54 @@ $fixed = @()
 
 # ---------- 1. 如果本窗口是改 PATH 之前打开的，这里修一下 ----------
 # 环境变量是进程启动快照。改系统设置后，旧窗口还是旧值。
-$javaExe = (Get-Command java -ErrorAction SilentlyContinue).Source
-$javacExe = (Get-Command javac -ErrorAction SilentlyContinue).Source
+# ⚠️ 这里也不能用 Get-Command：它会缓存解析结果，刚改完 PATH 读不到新值。
+function Find-ExeInPath([string]$exeName) {
+    foreach ($dir in ($env:PATH -split ';')) {
+        if ($dir -eq '') { continue }
+        $candidate = Join-Path $dir $exeName
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    return $null
+}
+
+$javaExe = Find-ExeInPath 'java.exe'
+$javacExe = Find-ExeInPath 'javac.exe'
 
 if ($javaExe -notmatch 'jdk-21' -or $javacExe -notmatch 'jdk-21') {
     Write-Host "本窗口的 PATH 是旧的（改系统设置之前开的窗口），正在修正…" -ForegroundColor Yellow
 
-    # ⚠️ 注册表里的 Machine PATH 现在存的是 %JAVA_HOME%\bin（变量引用），
-    # 直接赋给 $env:PATH 不会展开，Java 会找不到。所以要手动展开。
+    # ⚠️ 两个坑叠在一起，必须都处理：
+    #   坑1：注册表里存的是 %JAVA_HOME%\bin，直接赋值给 $env:PATH 不会展开
+    #   坑2：[Environment]::GetEnvironmentVariable('PATH','Machine') 会拿【当前进程】
+    #        的 JAVA_HOME 去展开！老窗口的 JAVA_HOME 可能是错的，于是读出来的 PATH 也是错的。
+    #        实测：进程 JAVA_HOME=x 时，读出来的 Machine PATH 开头是 "x\bin"
+    #   所以必须从注册表读【未展开的原始值】，再用正确的 jh 手动展开。
+
     $jh = [Environment]::GetEnvironmentVariable('JAVA_HOME', 'Machine')
     if (-not $jh) { $jh = $jdk21 }
 
+    $subKey = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
     $base = @()
-    foreach ($scope in @('Machine', 'User')) {
-        $v = [Environment]::GetEnvironmentVariable('PATH', $scope)
-        if ($v) {
-            # 展开 %VAR% 形式（只处理 JAVA_HOME，够了）
-            $v = $v -replace '%JAVA_HOME%', $jh
-            $base += ($v -split ';')
+
+    # Machine 级：从注册表读原始值
+    $rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($subKey)
+    if ($rk) {
+        $rawMachine = $rk.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $rk.Close()
+        if ($rawMachine) {
+            $expanded = $rawMachine -replace '%JAVA_HOME%', $jh
+            $base += ($expanded -split ';')
+        }
+    }
+
+    # User 级：同理，从注册表读原始值
+    $rkUser = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+    if ($rkUser) {
+        $rawUser = $rkUser.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $rkUser.Close()
+        if ($rawUser) {
+            $expanded = $rawUser -replace '%JAVA_HOME%', $jh
+            $base += ($expanded -split ';')
         }
     }
 
@@ -59,14 +89,17 @@ if (Test-Path $chcp) { & $chcp 65001 > $null }
 # ---------- 3. 报告 ----------
 Write-Host ""
 Write-Host "【JDK】" -ForegroundColor Cyan
-$javaExe = (Get-Command java -ErrorAction SilentlyContinue).Source
-$javacExe = (Get-Command javac -ErrorAction SilentlyContinue).Source
+$javaExe = Find-ExeInPath 'java.exe'
+$javacExe = Find-ExeInPath 'javac.exe'
 Write-Host "  JAVA_HOME = $env:JAVA_HOME"
 Write-Host "  java      = $javaExe"
 Write-Host "  javac     = $javacExe"
-Write-Host "  javac 版本 = $(& javac -version 2>&1 | Select-Object -First 1)"
-if (Get-Command mvn -ErrorAction SilentlyContinue) {
-    $mvnJava = mvn -v 2>&1 | Select-String 'Java version' | Select-Object -First 1
+if ($javacExe) {
+    Write-Host "  javac 版本 = $(& $javacExe -version 2>&1 | Select-Object -First 1)"
+}
+$mvnExe = Find-ExeInPath 'mvn.cmd'
+if ($mvnExe) {
+    $mvnJava = & $mvnExe -v 2>&1 | Select-String 'Java version' | Select-Object -First 1
     Write-Host "  maven 用之 = $mvnJava"
 }
 

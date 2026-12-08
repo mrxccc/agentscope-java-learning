@@ -19,6 +19,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 }
 
 $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+$sub = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
 $jdk21bin = 'C:\Program Files\Java\jdk-21\bin'
 $jdk21home = 'C:\Program Files\Java\jdk-21'
 
@@ -28,7 +29,10 @@ if (-not (Test-Path (Join-Path $jdk21home 'bin\javac.exe'))) {
 }
 
 # ---------- 1. 备份当前 PATH ----------
-$raw = (Get-ItemProperty $key -Name Path).Path
+# ⚠️ 不能用 (Get-ItemProperty ...).Path —— 它返回【已展开】的值
+$rkRead = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub)
+$raw = $rkRead.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+$rkRead.Close()
 $backup = "$env:USERPROFILE\PATH-backup-$(Get-Date -Format yyyyMMdd-HHmmss).txt"
 $raw | Out-File -FilePath $backup -Encoding UTF8
 Write-Host "已备份原 PATH 到: $backup" -ForegroundColor DarkGray
@@ -59,8 +63,17 @@ if ($newPath.Length -gt 2047) {
 }
 
 # ---------- 4. 写入 ----------
-[Environment]::SetEnvironmentVariable('PATH', $newPath, 'Machine')
+# ⚠️ 关键坑：不能用 [Environment]::SetEnvironmentVariable('PATH', ...)
+#    它永远写成 REG_SZ（普通字符串），PATH 里的 %VAR% 不会被展开 → java 直接找不到。
+#    必须用 Registry.SetValue 指定 ExpandString。
+$rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub, $true)
+$rk.SetValue('Path', $newPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+$kind = $rk.GetValueKind('Path')
+$rk.Close()
+
+# JAVA_HOME 是普通字符串，用 API 写没问题
 [Environment]::SetEnvironmentVariable('JAVA_HOME', $jdk21home, 'Machine')
+Write-Host "（PATH 写入类型 = $kind）" -ForegroundColor DarkGray
 
 Write-Host ""
 Write-Host "✅ 已更新系统环境变量" -ForegroundColor Green
