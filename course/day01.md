@@ -425,10 +425,61 @@ private static final String SYS_PROMPT = """
 三条规则必须记住：
 
 1. **开头的 `"""` 后面必须换行**，不能跟内容。
-2. **结束的 `"""` 位置决定缩进基准**，所有行按「最左边那行」对齐裁掉缩进。
+2. **缩进由「结束 `"""` 的位置」和「内容行的公共缩进」共同决定**，精确规则是：
+   ```
+   裁掉的缩进 = min(结束 """ 的缩进, 所有非空内容行的公共缩进)
+   ```
 3. `\` 结尾表示「不换行」，`\s` 表示「保留这个空格」。
 
-**验证一下第 2 条**：把结束的 `"""` 往左移两格，打印出来看看缩进变了没。这个实验你自己做，比看我写十遍有用。
+#### ⚠️ 第 2 条我实测过了，和很多教程说的不一样
+
+网上（包括我第一版课件）常说「按最左边那行对齐裁掉缩进」。**这个说法不准确。** 我写了个小程序实测三种情况：
+
+```java
+// A：结束 """ 和内容对齐（都缩进 16 格）
+String a = """
+        第一行
+        第二行
+        """;
+
+// B：结束 """ 往左移 2 格（缩进 14）
+String b = """
+        第一行
+        第二行
+      """;
+
+// C：结束 """ 往右移（缩进 20）
+String c = """
+        第一行
+        第二行
+            """;
+```
+
+**实测输出：**
+
+```
+[A] length=8    |第一行|
+                |第二行|
+
+[B] length=12   |  第一行|     ← 多了 2 个前导空格
+                |  第二行|
+
+[C] length=8    |第一行|       ← 和 A 完全一样
+                |第二行|
+```
+
+**结论（这才是准确规则）：**
+
+| 你把结束 `"""` 怎么移 | 结果 |
+| --- | --- |
+| 往**左**移 | 裁得少 → **保留更多缩进**（B 多了 2 空格） |
+| 往**右**移 | 但内容行的公共缩进是下限 → **不会有变化**（C 和 A 一样） |
+
+**为什么 C 不变**：裁掉的量是 `min(结束符缩进, 内容公共缩进)`。C 的结束符缩进是 20，内容公共缩进是 16，`min(20,16)=16` —— 还是裁 16 格。
+
+**只有往左移才会改变结果**，因为那会让 `min` 取到结束符的缩进。
+
+> 💡 这个实验值得你自己跑一遍。**「教程说的」和「实际跑的」不一致时，永远信实际跑的。** 这也是整个 D2 的主题。
 
 ### 4.2 record（JEP 395）
 
@@ -673,7 +724,7 @@ workspace/
 
 **JDK 21 侧**
 
-7. 文本块的**结束** `"""` 往左移，内容缩进会怎样？
+7. 文本块的**结束** `"""` 往左移，内容缩进会怎样？往**右**移呢？为什么两者不一样？
 8. `record` 自动生成哪三样东西？它「不能变」这个限制为什么正好适合做上下文？
 9. 虚拟线程比平台线程「更快」吗？如果不是，它省的是什么？
 10. 虚拟线程里为什么优先用 `ReentrantLock` 而不是 `synchronized`？
@@ -684,6 +735,284 @@ workspace/
 12. `JAVA_HOME` 是 21，为什么 `java -version` 可能还是 1.8？两个变量分别管什么？
 13. PATH 里写 `C:\Program Files\Java\jdk-17` 和写 `C:\Program Files\Java\jdk-17\bin`，差别是什么？
 14. 为什么 PATH 里写 `%JAVA_HOME%\bin` 比写死完整路径好？它有什么限制？
+
+---
+
+## 7.5 自测答案（先自己答，答完再对）
+
+> ⚠️ 别先看答案。先口头答一遍，再对照。**答错的地方才是你真正的收获。**
+
+### AgentScope 侧
+
+**1. `ReActAgent` 和 `HarnessAgent` 什么关系？什么时候不该用 Harness？**
+
+**不是继承，是组合。** 反编译 `HarnessAgent` 能看到：
+
+```java
+private final io.agentscope.core.ReActAgent delegate;
+public io.agentscope.core.ReActAgent getDelegate();   // 主动暴露出来
+```
+
+`HarnessAgent` 实现 `Agent` 接口，内部把调用转给 `delegate`，外面再包一层工作区、记忆、压缩、沙箱、子 agent。
+
+```
+HarnessAgent = ReActAgent + 工程层配置
+```
+
+**不该用 Harness 的时候**：只要「一问一答 + 调工具」，不需要跨会话记忆、不需要工作区文件、不需要子 agent。
+
+代价是具体的：多一份磁盘状态、system prompt 多几百 token、多几个可能失败的点。
+
+---
+
+**2. 为什么 BOM 要钉 `2.0.5` 而不是 latest？**
+
+因为 Maven Central 上 `latest` 和 `release` 都是 **`2.1.0-BETA1`**：
+
+```xml
+<latest>2.1.0-BETA1</latest>
+<release>2.1.0-BETA1</release>
+```
+
+BETA 的 API 会变、bug 没收敛。不钉死的话，某天 `mvn clean compile` 会突然拉进一个 beta，然后编译失败 —— 而且你根本没改代码。
+
+> 通用原则：**构建必须可重现。** 版本号要么钉死，要么用 lock 文件。
+
+---
+
+**3. `main` 里用 `.block()` 为什么不算坏实践？**
+
+`block()` 的危害是「**占用线程**」。而 `main` 线程本来就是阻塞的，整个进程只跑这一次，阻塞它没有任何代价。
+
+**进程边界阻塞是合理的** —— CLI 工具、批处理脚本、单元测试都该这么写。
+
+真正的坏实践是在 **WebFlux 的 event loop** 上 `block()`：那会卡住 reactor 的线程池，几个人并发就能把服务打死。D11 会踩这个坑。
+
+---
+
+**4. 改 `userId` / `sessionId` 会怎样？还记得上一轮吗？**
+
+**完全记不住。** 等同于换了个人、换了一段对话。
+
+因为状态用 `(agentId, userId, sessionId)` **三元组**寻址（D2 会讲透）。D1 那次演练里，三个虚拟线程的用户 `u-阿宝` / `u-小美` / `u-老王` 各自落在不同目录，互不可见：
+
+```
+.agentscope/workspace/
+├── alice/
+├── u-阿宝/
+├── u-小美/
+└── u-老王/
+```
+
+---
+
+**5. 工作区和状态为什么分开存？**
+
+| | 工作区 | 状态 |
+| --- | --- | --- |
+| 是什么 | agent 看到的「内容」：人格、记忆笔记、日志 | agent 记住的「运行态」：对话历史、权限、迭代计数 |
+| 谁改 | **人也可以改**（改 AGENTS.md 立刻生效） | **只有框架改** |
+| 位置 | `.agentscope/workspace/` | `~/.agentscope/state/` |
+| 格式 | Markdown / jsonl（可读、可编辑） | JSON（框架自己管） |
+
+**混在一起的后果**：用户手改人格文件，顺手把框架状态搞坏，然后出现一个无法复现的诡异 bug。
+
+> 判断标准：**这个东西人要不要编辑？** 要 → 工作区；不要 → 状态。
+
+---
+
+**6. 改 `AGENTS.md` 为什么不用重启？**
+
+因为 **system prompt 每轮重新拼**。
+
+`AGENTS.md` 不是启动时读一次缓存起来的，而是每次 `call` 前重新读文件、拼进 prompt。所以下一轮立刻生效。
+
+这也解释了为什么 D1 里你改完 AGENTS.md 加「上海话风格」，重跑就变了 —— 中间没有重启。
+
+---
+
+### JDK 21 侧
+
+**7. 文本块结束 `"""` 往左移，内容缩进会怎样？往右移呢？**
+
+**往左移 → 缩进变多（保留）；往右移 → 没变化。**
+
+这条我实测过，精确规则是：
+
+```
+裁掉的缩进 = min(结束 """ 的缩进, 所有非空内容行的公共缩进)
+```
+
+实测三种情况（内容行都是 16 格缩进）：
+
+| 结束符缩进 | 计算 | 结果 |
+| --- | --- | --- |
+| 16（对齐） | `min(16,16)=16` | 裁 16 格，无前导空格，length=8 |
+| **14（往左移）** | `min(14,16)=14` | 只裁 14 格 → **剩 2 个前导空格**，length=12 |
+| 20（往右移） | `min(20,16)=16` | 还是裁 16 格 → **和第一种一样** |
+
+**为什么往右移不变**：内容行的公共缩进（16）是下限，结束符再往右也裁不掉更多。
+
+> 很多教程说「按最左边那行对齐裁掉」，**不准确**。只有往左移才会改变结果。
+
+---
+
+**8. `record` 自动生成哪三样？为什么「不能变」正好适合做上下文？**
+
+三样：
+
+1. **访问器方法** —— `name()` / `goal()`（注意：**不是** `getName()`）
+2. **`equals` + `hashCode`** —— 按字段值比较
+3. **`toString`** —— `Learner[name=天宇, goal=...]`，不是 `Learner@1a2b3c`
+
+**为什么适合做上下文**：请求上下文从创建到结束**不该被修改**。如果它是可变的，某个中间件偷偷改了 `tenantId`，后面所有 tool 都会拿到错的租户，而且很难查。
+
+`record` 用 `final` 字段从类型上就杜绝了这件事 —— 不是靠自觉，是编译器保证。
+
+> ⚠️ **但 record 不做任何校验。** 我第一版写成空 record，以为它会自动拦空值，结果 `new Learner("")` 直接通过。必须自己写紧凑构造器：
+> ```java
+> public record Learner(String name) {
+>     public Learner {                    // 紧凑构造器：不写参数、不写赋值
+>         if (name == null || name.isBlank()) throw new IllegalArgumentException("name 不能为空");
+>     }
+> }
+> ```
+
+---
+
+**9. 虚拟线程比平台线程「更快」吗？**
+
+**不更快，是更省。**
+
+单个任务的耗时不会变（甚至因为调度略慢一点点）。
+
+它省的是**线程资源**：虚拟线程阻塞时自动让出 carrier 线程。所以 1 万个阻塞任务只需要几十个 OS 线程。
+
+对比：
+
+```
+平台线程：1 万个阻塞调用 → 1 万个 OS 线程 → 内存 + 上下文切换爆炸
+虚拟线程：1 万个阻塞调用 → 几十个 carrier → 平稳
+```
+
+> 一句话：**吞吐上去了，延迟没变。**
+
+---
+
+**10. 虚拟线程里为什么优先用 `ReentrantLock` 而不是 `synchronized`？**
+
+因为 **JDK 21 里 `synchronized` 会「钉住」carrier 线程**（pinning）。
+
+虚拟线程在 `synchronized` 块里阻塞时，它底下的 carrier 被占住，无法给别的虚拟线程用 —— 虚拟线程的优势直接消失。
+
+**这个限制在 JDK 24 才修**（JEP 491）。所以 21 上要在虚拟线程里做锁，用 `ReentrantLock`（基于 `LockSupport`，知道怎么让出）。
+
+> 排查技巧：`-Djdk.tracePinnedThreads=full` 能看到哪里发生了 pinning。
+
+---
+
+**11. `StructuredTaskScope` 今天为什么不能用？会报什么错？**
+
+它在 **JDK 21 还是预览 API**（JEP 453，JDK 25 才正式）。
+
+不加 `--enable-preview` 直接编译，我实测的原文报错：
+
+```
+java.util.concurrent.StructuredTaskScope 是预览 API，默认情况下处于禁用状态。
+（请使用 --enable-preview 以启用预览 API）
+```
+
+**为什么不用 `--enable-preview`**：preview 编译出的 class **只能在同一 JDK 版本上跑**，跨版本直接 `UnsupportedClassVersionError`。等于把代码和 JDK 版本焊死。
+
+所以课程主线不用它，D13 单独开模块演示。
+
+> 「知道什么不该用」比「会用」重要。
+
+---
+
+### 环境侧
+
+**12. `JAVA_HOME` 是 21，为什么 `java -version` 可能还是 1.8？**
+
+**两套互不相干的机制：**
+
+| 命令 | 看哪个 | 谁在读 |
+| --- | --- | --- |
+| `mvn` | **`JAVA_HOME`** | Maven 启动脚本主动读 |
+| `java` / `javac` | **`PATH`** | Windows 按顺序找 exe，**从不读 JAVA_HOME** |
+
+你这台机器当时的真实故障：PATH 里有个 `javapath` 目录，里面是 **JRE 1.8**，排在前面，所以 `java` 命中的是 1.8。
+
+而 `JAVA_HOME` 是 21，所以 `mvn` 用的是 21 —— 于是三个命令给出三个答案。
+
+> **Windows 从不读 `JAVA_HOME` 去解析命令。** 只有 Maven / Gradle / Tomcat 这类工具自己读。
+
+---
+
+**13. PATH 里写 `...\jdk-17` 和写 `...\jdk-17\bin`，差别是什么？**
+
+PATH 里放的是**目录**，系统在这些目录里找 exe。
+
+- `...\jdk-17` → 这个目录下**没有** `java.exe`（在 `bin` 子目录里）→ **找不到命令**
+- `...\jdk-17\bin` → 正确
+
+**这个错最隐蔽的地方**：它不报「路径错」，只报「找不到命令」，容易误判成「JDK 没装」。
+
+你这台机器就是踩了这个坑 —— `javac` 完全不可用，但 JDK 明明装着。
+
+---
+
+**14. 为什么 `%JAVA_HOME%\bin` 比写死完整路径好？有什么限制？**
+
+**好处是单一事实来源：**
+
+```powershell
+# 换 JDK 25，只改这一行
+[Environment]::SetEnvironmentVariable('JAVA_HOME','C:\Program Files\Java\jdk-25','Machine')
+# 重开窗口即可，PATH 一个字不动
+```
+
+写死的话，换版本要改 `JAVA_HOME` + `PATH` 两处 —— **总有一天会漏一处**，然后出现 D1 那种「三个命令三个版本」的故障。
+
+**两个限制，都很坑：**
+
+**限制 1：Machine PATH 里的 `%VAR%` 只能展开 Machine 级变量。**
+
+如果 `JAVA_HOME` 只设在 User 级，`%JAVA_HOME%` 在 Machine PATH 里**原样保留、不展开**，java 直接找不到。
+
+**限制 2：PATH 的值类型必须是 `REG_EXPAND_SZ`（可扩展字符串）。**
+
+`REG_SZ`（普通字符串）不展开变量。而 `[Environment]::SetEnvironmentVariable('PATH', ...)` 写进去的**永远是 `REG_SZ`**。
+
+这就是我昨晚踩的坑：用 PowerShell 改了 PATH，`%JAVA_HOME%` 不展开，`java` 彻底失联。
+
+**正确写法必须绕过 .NET API：**
+
+```powershell
+$rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+    'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
+$rk.SetValue('Path', $newPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)   # ← 关键
+$rk.Close()
+```
+
+**查类型的方法：**
+
+```powershell
+(Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').GetValueKind('Path')
+# 要看到 ExpandString，不是 String
+```
+
+---
+
+### 14 题里最值钱的三个
+
+如果时间有限，只记住这三条：
+
+| # | 结论 | 为什么值钱 |
+| --- | --- | --- |
+| 5 | 工作区 vs 状态的判断标准是「**人要不要编辑**」 | 这个标准能套用到后面所有分层决策 |
+| 9 | 虚拟线程**更省不是更快** | 避免错误的技术选型 |
+| 13 | **PATH 少写 `\bin` 等于没写** | 真实踩过，排查很费时间 |
 
 ---
 
