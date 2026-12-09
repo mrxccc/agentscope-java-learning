@@ -793,11 +793,34 @@ var b = new ArrayList<String>();                // 要可变就明确写 new
 
 ### 12. `var count = 0` 是什么类型？
 
-**`int`**（实测 `((Object)count).getClass().getSimpleName()` → `Integer`，自动装箱后看到的是 Integer，但静态类型是 `int`）。
+**`int`**。
 
 **`var` 不会帮你「升级」类型**，它只是照抄右边的类型。
 
-**三个相关坑：**
+**怎么证明它是 int 而不是 long？** 用重载决议最直观（比反射更准，因为反射看到的是装箱后的 `Integer`）：
+
+```java
+static void f(int x)  { System.out.println("int 版本"); }
+static void f(long x) { System.out.println("long 版本"); }
+
+f(0);        // → int 版本
+f(0L);       // → long 版本
+
+var v = 0;
+f(v);        // → int 版本   ← 证明 v 的静态类型是 int
+```
+
+我实测输出：
+
+```
+命中 int 版本
+命中 long 版本
+命中 int 版本     ← var v = 0 命中 int 重载
+big2 type = Long  ← var big2 = 3000000000L 才是 Long
+price type = Double
+```
+
+**四个相关坑：**
 
 ```java
 var count = 0;              // int
