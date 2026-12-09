@@ -548,6 +548,306 @@ mvn -q exec:java "-Dexec.mainClass=course.day02.ThreeVerbs"
 
 ---
 
+# 第十部分之二：自测答案（先自己答，答完再对）
+
+> ⚠️ 别先看答案。先口头答一遍，再对照。**答错的地方才是你真正的收获。**
+
+## 概念
+
+### 1. 为什么不能只有一个容器？说出两个矛盾。
+
+**矛盾一：清理时机冲突**
+
+- 「这次请求带了什么 traceId / 租户」→ 几毫秒后就没用了，必须立刻丢，否则内存漏
+- 「用户上一轮说了什么」→ 要活到下次请求，甚至跨进程重启
+
+一个容器只有一种清理策略，必然二选一：要么内存泄漏，要么丢记忆。
+
+**矛盾二：修改权限冲突**
+
+- 请求上下文是**你**写的，框架不该动
+- 会话状态是**框架**维护的（存对话、存摘要、存权限），你不该动
+
+放一起，就会出现 D1 那种事故类型：用户手改人格文件，把框架状态搞崩。
+
+> 记忆钩子：**生命周期**（秒 vs 天）+ **修改权限**（你 vs 框架）。
+
+---
+
+### 2. `RuntimeContext` 和 `AgentState` 的核心区别，用一句话说。
+
+**`RuntimeContext` 是「这一次请求的便签」，`AgentState` 是「这个会话的日记本」。**
+
+或者更工程化：
+
+> `RuntimeContext` 是请求作用域的 ThreadLocal 替代品，`AgentState` 是会话作用域的数据库。
+
+---
+
+### 3. 我把「租户 ID」放进 `AgentState` 会怎样？为什么不行？
+
+**放不进去 —— 不是不推荐，是根本没有地方放。**
+
+我反编译过 `AgentState`，它的字段是**固定**的 11 个：
+
+```java
+sessionId, userId, summary, context, replyId, curIter,
+shutdownInterrupted, permissionContext, toolContext,
+tasksContext, planModeContext
+```
+
+**没有任何 `Map` 类型字段。** 你想 `put("tenantId", ...)` 连方法都没有。
+
+**更深一层原因**：`AgentState` 是框架自己序列化/反序列化的，如果允许业务方塞任意对象，框架就无法保证跨版本兼容、也无法保证反序列化安全。
+
+**正确的做法**：
+
+```java
+RuntimeContext ctx = RuntimeContext.builder()
+        .userId("alice")
+        .sessionId("s1")
+        .put(TenantInfo.class, new TenantInfo("t-001"))   // ← 放这里
+        .build();
+```
+
+然后 tool 里不带 `@ToolParam` 的参数就能按类型注入（D5 详讲）。
+
+---
+
+## AgentState
+
+### 4. `context` 字段是什么类型？它和"记住上一轮"什么关系？
+
+类型是 **`List<Msg>`**。
+
+`Msg` 就是一条消息，有 `role`（USER / ASSISTANT / TOOL）、`content`（一组 ContentBlock）、`metadata`。
+
+**关系就是全部关系** —— D1 那个「第二轮还记得天宇」的实验，本质是 `context` 里还留着第一轮的 `Msg`。
+
+我实际打开过 D1 生成的 `agent_state.json`，`context` 里有 **18 条**：
+
+```
+[ 1] USER      我叫天宇，今天准备一个关于 ReAct 的技术分享。
+[ 2] ASSISTANT 已记下：你叫天宇，今天要准备 ReAct 技术分享。
+...
+[18] ASSISTANT 你叫天宇；今天你要准备一个关于 ReAct 的技术分享。
+```
+
+---
+
+### 5. agent 真的"记住"了吗？用你自己的话说清真相。
+
+**没有「记住」这回事。是程序把历史重新发了一遍。**
+
+每次 `call` 的真实流程：
+
+```
+1. 从 agent_state.json 读出 context（那 18 条 Msg）
+2. 把这 18 条 + 这次的新消息，一起塞进 HTTP 请求发给模型
+3. 模型从「输入」里看到第 1 条，所以"知道"你叫天宇
+4. 模型本身是无状态的，两次请求之间什么都不记得
+```
+
+**这句话值一整节课：**
+
+> 不是「AI 记住了」，是「程序把历史重新发了一遍」。
+
+**推论**：`context` 越长，每次请求的 token 越多、越贵、越慢。这就是为什么需要压缩（D12 讲）、为什么有 `summary` 字段。
+
+---
+
+### 6. 落盘是几级目录？分别是什么？
+
+**三级**（我实测的）：
+
+```
+%USERPROFILE%\.agentscope\state\
+└── note-taker\                     ← ① agentId（agent 的名字）
+    └── alice\                      ← ② userId
+        └── jdk21-session\
+            └── agent_state.json    ← ③ sessionId.json
+```
+
+所以完整槽位是**三元组** `(agentId, userId, sessionId)`，不是指南说的二元组。
+
+> ⚠️ 顺带一个实测到的坑：`store.listSessionIds(agentId)` 这个方法名骗人 —— 它返回的是**一级子目录名（userId 列表）**，不是 sessionId 列表。
+
+---
+
+### 7. 说出 `AgentState` 里 5 个字段名。
+
+任选五个（全 11 个如下）：
+
+| 字段 | 作用 |
+| --- | --- |
+| `sessionId` / `userId` | 槽位坐标 |
+| **`context`** | **对话历史，记忆本体** |
+| `summary` | 压缩后的摘要 |
+| `curIter` | ReAct 循环第几轮 |
+| `replyId` | 当前回复 id（HITL 恢复用） |
+| `shutdownInterrupted` | 是否被优雅关闭打断 |
+| `permissionContext` | 权限规则 |
+| `toolContext` | 工具执行状态 |
+| `tasksContext` | 任务列表 |
+| `planModeContext` | Plan Mode 状态 |
+
+> 记忆钩子：**坐标 2 个 + 内容 2 个（context/summary）+ 控制 3 个（curIter/replyId/shutdownInterrupted）+ 扩展 4 个。**
+
+---
+
+## 三个动词
+
+### 8. `call` 和 `stream` 的区别？有 UI 用哪个？
+
+| | `call` | `stream` |
+| --- | --- | --- |
+| 返回 | `Mono<Msg>`（一个最终结果） | `Flux<Event>`（一串事件） |
+| 过程可见吗 | ❌ 不可见，等它跑完 | ✅ 逐事件流出 |
+| 中途能取消吗 | 要另外拿 `AgentRun` 句柄 | 可以配合 `RunControl` 取消 |
+
+**有 UI 一定用 `stream`。** 用户要看到「正在想…正在调工具…」而不是盯着转圈。
+
+```java
+Flux<Event> events = agent.stream(
+        List.of(new UserMessage("...")),
+        StreamOptions.builder()
+                .eventTypes(EventType.REASONING, EventType.AGENT_RESULT)
+                .incremental(true)      // ← 打字机效果靠这个
+                .build()
+);
+```
+
+---
+
+### 9. `observe` 为什么不能被 `call` 代替？
+
+因为 **`call` 会让模型产生回复，`observe` 不会**。
+
+```
+call     → 我把话说给你，你回我一句（会消耗 token、会产生 Msg）
+observe  → 我把话塞进你的日记本，但不要你当场回答
+```
+
+**为什么需要它**：多 agent 协作时，A 需要让 B「知道」某件事，但不希望 B 立刻插话。
+
+D13 讲子 agent 时会看到：主 agent 用 `observe` 把子 agent 的结果放进自己的 `context`，这样下一轮 `call` 时它「看到了」但没被打断过。
+
+用 `call` 代替会导致：**每次 observe 都多余地消耗一次模型调用**，而且会在 context 里多出一条 assistant 回复，污染对话结构。
+
+---
+
+### 10. `EventType` 有几个值？分别是什么？
+
+**6 个**（我反编译确认）：
+
+```java
+REASONING      模型思考过程（含文本增量，做打字机效果用这个）
+TOOL_RESULT    工具执行结果
+HINT           系统提示
+AGENT_RESULT   agent 最终结果
+SUMMARY        压缩摘要
+ALL            全订阅
+```
+
+> ⚠️ 指南说「32 种类型化事件」，还列了 `TEXT_BLOCK_DELTA`、`TOOL_CALL_START` 这些常量 —— **在 2.0.5 里都不存在**。
+>
+> 另外 2.0.5 的方法叫 **`stream()`**，不是指南写的 `streamEvents()`。
+
+---
+
+## JDK 21
+
+### 11. `var list = Collections.emptyList()` 推成什么类型？为什么危险？
+
+推成 **`List<Object>`**。
+
+**危险有双重，我实测过：**
+
+**第一重：编译期不拦你**
+
+```java
+var a = Collections.emptyList();
+a.add("字符串");   // ✅ 编译通过
+a.add(42);        // ✅ 编译通过  ← 这就是 List<Object> 的证据
+```
+
+如果写成 `List<String> a = Collections.emptyList();`，`a.add(42)` 会**编译错误**。
+
+**第二重：运行时反而炸**
+
+```java
+Exception in thread "main" java.lang.UnsupportedOperationException
+    at java.base/java.util.AbstractList.add(AbstractList.java:153)
+```
+
+因为 `Collections.emptyList()` 返回的是**不可变空列表**。所以你既丢掉了类型检查，又得到了一个根本不能写的列表。
+
+**正确写法**：
+
+```java
+List<String> a = Collections.emptyList();       // 显式声明类型
+var b = new ArrayList<String>();                // 要可变就明确写 new
+```
+
+---
+
+### 12. `var count = 0` 是什么类型？
+
+**`int`**（实测 `((Object)count).getClass().getSimpleName()` → `Integer`，自动装箱后看到的是 Integer，但静态类型是 `int`）。
+
+**`var` 不会帮你「升级」类型**，它只是照抄右边的类型。
+
+**三个相关坑：**
+
+```java
+var count = 0;              // int
+var big = 3000000000;       // ❌ 编译错：整数太大（超 int 范围）
+var big2 = 3000000000L;     // ✅ long
+var price = 9.9;            // double（不是 float，也不是 BigDecimal）
+var money = new BigDecimal("9.9");  // ✅ 金额一定用 BigDecimal
+```
+
+`0L` → `Long`，`0` → `Integer`。**要 long 就写 `L`。**
+
+---
+
+### 13. 判断"该不该用 var"的标准是哪一句？
+
+> **右边写完之后，读代码的人能不能一眼看出类型？能 → 用；不能 → 别用。**
+
+完整一句话：
+
+> **`var` 是给「读代码的人」省事的，不是给「写代码的人」省事的。**
+
+**✅ 该用**（右边类型自明）：
+
+```java
+var ctx = RuntimeContext.builder().userId("alice").build();   // 类型在名字里
+var msgs = List.of(new UserMessage("hi"));                     // new/工厂够明确
+var path = Path.of("/tmp/x");
+```
+
+**❌ 不该用**（四类）：
+
+| 场景 | 例子 | 后果 |
+| --- | --- | --- |
+| 泛型工厂 | `var x = Collections.emptyList()` | 推成 `List<Object>` |
+| 数字字面量 | `var n = 0` | 是 `int` 不是 `long` |
+| 返回值类型不明显 | `var r = service.query(p)` | 读的人得跳进去看 |
+| 需要类型参与重载决议 | `var s = null` | 直接编译错误 |
+
+---
+
+## 13 题里最值钱的三个
+
+| # | 结论 | 为什么值钱 |
+| --- | --- | --- |
+| 5 | **不是 AI 记住了，是历史被重发** | 想通这条，后面压缩/记忆/成本全都通了 |
+| 6 | 槽位是**三元组**，多一层 userId | 多租户隔离的物理基础 |
+| 11 | `var` + `emptyList()` 双重陷阱 | 编译不拦 + 运行不能写 |
+
+---
+
 # 第十一部分：复盘
 
 打开 `notes/day02-复盘.md`，填完：
