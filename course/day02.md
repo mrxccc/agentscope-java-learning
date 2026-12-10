@@ -334,15 +334,50 @@ observe  → 我把话塞进你的日记本，但不要你当场回答
 
 **用在哪**：多 agent 协作。D13 讲子 agent 时，主 agent 就是靠 `observe` 把子 agent 的结果放进自己上下文。
 
-## 6.4 ⚠️ 三处和指南不符（我实测的）
+## 6.4 ⚠️ 重要：其实有**两套**事件系统
 
-| 指南写的 | 2.0.5 实际 |
-| --- | --- |
-| `streamEvents(...)` | **`stream(...)`** |
-| 「32 种事件类型」 | **`EventType` 只有 6 个** |
-| `TEXT_BLOCK_DELTA` 等常量 | **不存在** |
+我在 D2 第一版这里写错了，说「指南的 `streamEvents` 和 32 种事件是错的」。**这个判断是错的。**
 
-**实际的 6 个 EventType：**
+真相是：`stream()` 和 `streamEvents()` **两个都在**，粒度不同。
+
+| | 细粒度 | 粗粒度 |
+| --- | --- | --- |
+| 方法 | **`streamEvents(...)`** | **`stream(msgs, opts)`** |
+| 返回 | `Flux<AgentEvent>` | `Flux<Event>` |
+| 枚举 | `io.agentscope.core.event.AgentEventType` | `io.agentscope.core.agent.EventType` |
+| 数量 | **31 种** | **6 种** |
+| 声明在 | `ReActAgent` / `HarnessAgent`（具体类） | `StreamableAgent`（接口） |
+| 典型用途 | 打字机效果、工具调用过程、HITL | 只要「在思考 / 出结果」 |
+
+**所以指南说的「32 种类型化事件」基本是对的**（实际 31 种），`TEXT_BLOCK_DELTA` 也**确实存在**。
+
+**我为什么判断错了**：我只在 `StreamableAgent` 接口上找到 `stream()`，看到 `EventType` 只有 6 个就下了结论，没去翻 `ReActAgent` 和 `HarnessAgent` 的具体方法。
+
+> **这是今天最值钱的一条教训**：
+> 「我在 A 处没找到」不等于「不存在」。**接口上没有，具体类可能加。**
+> 下结论前要把整个继承链 + 具体类都扫一遍。
+
+### 两套怎么选
+
+```java
+// 粗粒度：只要「思考中 / 出结果」两类，代码简单
+agent.stream(msgs, StreamOptions.builder()
+        .eventTypes(EventType.REASONING, EventType.AGENT_RESULT)
+        .incremental(true)
+        .build())
+
+// 细粒度：打字机、工具过程、HITL，全都要
+agent.streamEvents(new UserMessage("..."), ctx)   // Flux<AgentEvent>
+     .doOnNext(e -> switch (e) {                   // JDK 21 模式匹配
+         case TextBlockDeltaEvent t -> System.out.print(t.getDelta());
+         case ToolCallStartEvent t  -> System.out.print("\n[工具] " + t.getToolCallName());
+         default -> {}
+     })
+```
+
+**D3 会专门讲细粒度这套**（`streamEvents` + switch 模式匹配）。
+
+### 粗粒度的 6 个 `EventType`
 
 ```
 REASONING      模型思考（含文本增量）
@@ -741,7 +776,7 @@ D13 讲子 agent 时会看到：主 agent 用 `observe` 把子 agent 的结果�
 **6 个**（我反编译确认）：
 
 ```java
-REASONING      模型思考过程（含文本增量，做打字机效果用这个）
+REASONING      模型思考过程（含文本增量）
 TOOL_RESULT    工具执行结果
 HINT           系统提示
 AGENT_RESULT   agent 最终结果
@@ -749,9 +784,27 @@ SUMMARY        压缩摘要
 ALL            全订阅
 ```
 
-> ⚠️ 指南说「32 种类型化事件」，还列了 `TEXT_BLOCK_DELTA`、`TOOL_CALL_START` 这些常量 —— **在 2.0.5 里都不存在**。
+**⚠️ 但要分清是哪一套**：这 6 个是**粗粒度** `stream()` 用的 `EventType`。
+
+**细粒度**那套是 `streamEvents()` + `AgentEventType`，有 **31 种**：
+
+```
+AGENT_START / AGENT_END / AGENT_RESULT
+MODEL_CALL_START / MODEL_CALL_END
+TEXT_BLOCK_START / TEXT_BLOCK_DELTA / TEXT_BLOCK_END      ← 打字机用 DELTA
+THINKING_BLOCK_START / DELTA / END
+DATA_BLOCK_START / DELTA / END
+TOOL_CALL_START / DELTA / END
+TOOL_RESULT_START / TEXT_DELTA / DATA_DELTA / END
+EXCEED_MAX_ITERS / REQUEST_STOP / HINT_BLOCK / ALL_TOOLS_DENIED / CUSTOM
+REQUIRE_USER_CONFIRM / REQUIRE_EXTERNAL_EXECUTION / USER_CONFIRM_RESULT / EXTERNAL_EXECUTION_RESULT
+SUBAGENT_EXPOSED
+```
+
+> **这里我 D2 第一版写错了**，说「`TEXT_BLOCK_DELTA` 在 2.0.5 里不存在」「32 种是错的」。
+> 实际上指南说的是**细粒度**那套，**基本正确**（31 种）。我只查了接口上的 `stream()` 就下结论。
 >
-> 另外 2.0.5 的方法叫 **`stream()`**，不是指南写的 `streamEvents()`。
+> **教训：「我在 A 处没找到」不等于「不存在」。接口上没有，具体类可能加。**
 
 ---
 
@@ -887,8 +940,8 @@ git commit -m "day02: RuntimeContext vs AgentState 完成"
 
 | 症状 | 原因 | 解决 |
 | --- | --- | --- |
-| 找不到 `streamEvents` | 指南写的是旧 API | 用 `stream(...)` |
-| 找不到 `TEXT_BLOCK_DELTA` | 指南说 32 种，实际 6 个 | 用 `EventType.REASONING` + `incremental(true)` |
+| 想找 `streamEvents` 找不到 | 它在 `ReActAgent` / `HarnessAgent` **具体类**上，不在 `StreamableAgent` 接口上 | 用具体类引用，别用接口类型 |
+| 找不到 `TEXT_BLOCK_DELTA` | 它是 `AgentEventType`（细粒度 31 种）的，不是 `EventType`（6 种）的 | 用 `streamEvents()` 而不是 `stream()` |
 | `eventTypes(Set)` 编译错 | 它是 varargs | `.eventTypes(a, b)` |
 | `Failed to create model` | `.model(String)` 会立刻解析 | 断言代码别调 `.model()` |
 | 换 sessionId 后不记得 | **这是正确行为** | 槽位变了就是新记忆 |
