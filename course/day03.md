@@ -454,6 +454,365 @@ case TextBlockDeltaEvent t -> System.out.println(t.getDelta());
 
 ---
 
+# 第九部分之二：自测答案（先自己答，答完再对）
+
+> ⚠️ 别先看答案。先口头答一遍，再对照。**答错的地方才是你真正的收获。**
+
+## 1. `streamEvents()` 和 `stream()` 的返回类型分别是什么？
+
+| 方法 | 返回类型 |
+| --- | --- |
+| `streamEvents(...)` | **`Flux<AgentEvent>`** |
+| `stream(msgs, opts)` | **`Flux<Event>`** |
+
+**两个都是 `Flux`（多个元素），不是 `Mono`。**
+
+差别在**元素类型**：
+
+```java
+// 细粒度
+Flux<io.agentscope.core.event.AgentEvent> events = agent.streamEvents(msg, ctx);
+
+// 粗粒度
+Flux<io.agentscope.core.agent.Event> events = agent.stream(msgs, opts);
+```
+
+**这两个类没有继承关系**，是完全独立的两套体系：
+
+```
+io.agentscope.core.event.AgentEvent      ← 抽象基类，31 个子类
+io.agentscope.core.agent.Event           ← 独立类，只有 type/message/isLast/source
+```
+
+> 混淆点：名字都叫 Event，但一个在 `core.event` 包，一个在 `core.agent` 包。看包名才能分清。
+
+---
+
+## 2. 为什么在 `StreamableAgent` 接口上找不到 `streamEvents()`？
+
+**因为 `streamEvents()` 声明在具体类上，不在接口上。**
+
+我反编译确认的实际情况：
+
+```
+io.agentscope.core.agent.StreamableAgent  (接口)
+  └── 只有 stream(msgs, StreamOptions) → Flux<Event>
+
+io.agentscope.core.ReActAgent  (实现类)
+  └── 多了 streamEvents(msg, ctx) → Flux<AgentEvent>
+  └── 多了 prepareRun(...) / prepareCall(...)
+
+io.agentscope.harness.agent.HarnessAgent  (实现类)
+  └── 同样有 streamEvents(...)
+```
+
+**为什么这样设计**：`StreamableAgent` 是最小契约（粗粒度流），`streamEvents` 是具体实现提供的**增强能力**。
+
+**实践影响**：
+
+```java
+Agent agent = ...;                          // 接口类型
+agent.streamEvents(...);                    // ❌ 编译不过，接口没这个方法
+```
+
+```java
+HarnessAgent agent = HarnessAgent.builder()...build();   // 具体类型
+agent.streamEvents(...);                                  // ✅ 可以
+```
+
+> **这是我的真实错误**：D2 我只查了接口就下结论「指南错了」。
+> **排查 API 的正确顺序：先具体类，再接口。** 接口上的方法永远不多于具体类。
+
+---
+
+## 3. `AgentEventType` 有几个值？`EventType` 有几个？
+
+**`AgentEventType` = 31 个，`EventType` = 6 个。**
+
+我已经跑代码确认过：
+
+```
+[粗粒度] io.agentscope.core.agent.EventType
+  数量: 6     → REASONING / TOOL_RESULT / HINT / AGENT_RESULT / SUMMARY / ALL
+
+[细粒度] io.agentscope.core.event.AgentEventType
+  数量: 31    → AGENT_START / AGENT_END / AGENT_RESULT / MODEL_CALL_START / ...
+```
+
+**31 个按用途分十组：**
+
+| 组 | 数量 | 成员 |
+| --- | :-: | --- |
+| 生命周期 | 3 | AGENT_START / AGENT_END / AGENT_RESULT |
+| 模型调用 | 2 | MODEL_CALL_START / MODEL_CALL_END |
+| 文本块 | 3 | TEXT_BLOCK_START / DELTA / END |
+| 思考块 | 3 | THINKING_BLOCK_START / DELTA / END |
+| 数据块 | 3 | DATA_BLOCK_START / DELTA / END |
+| 工具调用 | 3 | TOOL_CALL_START / DELTA / END |
+| 工具结果 | 4 | TOOL_RESULT_START / TEXT_DELTA / DATA_DELTA / END |
+| 控制 | 5 | EXCEED_MAX_ITERS / REQUEST_STOP / HINT_BLOCK / ALL_TOOLS_DENIED / CUSTOM |
+| HITL | 4 | REQUIRE_USER_CONFIRM / REQUIRE_EXTERNAL_EXECUTION / USER_CONFIRM_RESULT / EXTERNAL_EXECUTION_RESULT |
+| 子 agent | 1 | SUBAGENT_EXPOSED |
+
+> 记忆法：**1（子agent）+ 2（模型调用）+ 3×5（五个「三件套」）+ 4×2（工具结果 + HITL）+ 5（控制）= 31**
+
+**为什么指南说「32 种」**：数字对得上，可能是把某个内部/保留类型也算进去了。**31 是实测数字**。
+
+---
+
+## 4. 打字机效果用哪个事件？为什么用 `print` 不用 `println`？
+
+**用 `TEXT_BLOCK_DELTA`，配合 `System.out.print()`。**
+
+```java
+case TextBlockDeltaEvent t -> System.out.print(t.getDelta());
+//                                            ^^^^^ print，不是 println
+```
+
+**原因**：一个回答被切成几十个片段，每个片段只是一小段文字（甚至一个字符）：
+
+实际实测数据：
+
+```
+TEXT_BLOCK_DELTA 出现 47 次
+增量片段:
+  [1] "Re"
+  [2] "Act"
+  [3] " "
+  [4] "是一种"
+  [5] "让"
+```
+
+用 `print` 时，这些片段首尾相接：
+
+```
+ReAct 是一种 让...
+→ ReAct 是一种让...
+```
+
+用 `println` 时，每个片段各占一行：
+
+```
+Re
+Act
+
+是一种
+让
+→ 完全乱套
+```
+
+**必须做的实验**：把代码里的 `print` 改成 `println` 跑一次，你会看到输出被拆成几十行。改回来。
+
+> 相关坑：**别用管道重定向看效果**。`mvn ... | Select-Object` 会缓冲输出，看起来像一次性输出。必须在真实终端里看。
+
+---
+
+## 5. 为什么 `AgentEvent` 的 switch 必须写 `default`？
+
+**因为 `AgentEvent` 是普通的 `abstract class`，不是 `sealed`。**
+
+我反编译确认：
+
+```java
+public abstract class io.agentscope.core.event.AgentEvent {
+//     ^^^^^^^^     ^^^^^^^^
+//     abstract    没有 sealed 修饰
+```
+
+**它有 31 个直接子类**（`core/event/` 包下有 32 个 `*Event.class`，其中 `AgentEvent.class` 是基类自己）。
+
+> 这 31 个子类正好对应 31 个 `AgentEventType` —— **一个类型一个类，一一对应**。
+
+**为什么这不 sealed 就必须写 default**：
+
+| 类型 | switch 穷尽性 |
+| --- | --- |
+| `sealed interface` / `sealed class` | 编译器知道所有子类型，**漏一个就编译错误** |
+| 普通 `abstract class` | 编译器不知道未来会不会加子类，**必须有 default** |
+
+```java
+switch (e) {
+    case TextBlockDeltaEvent t -> ...
+    case ToolCallStartEvent t  -> ...
+    default -> {}       // ← 必须有，否则编译错误
+}
+```
+
+**如果哪天 AgentScope 把 `AgentEvent` 改成 `sealed`**，那时候：
+
+```java
+// 编译器会在你漏写某个事件类型时报错
+// 这对框架升级特别有价值：新增事件时，你的 switch 会提醒你去处理
+```
+
+> 这就是 sealed 的最大价值：**把运行时的「漏处理」提前到编译期**。
+>
+> ⚠️ 补充一句准确的话：我查了 2.0.5 的实际代码，`PermissionDecision` 是 `public final class`（配 `PermissionBehavior` 枚举），**不是 sealed**。所以框架自己也没怎么用 sealed。你要用 sealed 的话，那是**你写业务代码时**的工具（比如自己的工具执行结果类型）。
+
+---
+
+## 6. `when` 守卫的作用是什么？举一个例子。
+
+**`when` 是模式匹配的附加条件**：只有类型匹配**且**条件成立，才走这一支。
+
+```java
+switch (e) {
+    case ToolCallStartEvent t when "delete_file".equals(t.getToolCallName()) ->
+            System.out.print("[危险操作，需要审批]");
+
+    case ToolCallStartEvent t ->
+            System.out.print("[工具] " + t.getToolCallName());
+
+    default -> {}
+}
+```
+
+**要点**：
+
+1. **顺序从特殊到一般**。带 `when` 的必须放在同类型不带 `when` 的前面，否则永远匹配不到。
+2. `when` 里可以访问模式变量 `t`（因为类型已经确定）。
+3. 编译期会检查 `when` 的表达式能否求值（不能有未初始化变量）。
+
+**实际用途**（D6 会真的用到）：
+
+```java
+// 按工具名分流：只读工具直接放行，写操作走审批
+switch (event) {
+    case ToolCallStartEvent t when READ_ONLY_TOOLS.contains(t.getToolCallName()) ->
+            allow(t);
+    case ToolCallStartEvent t ->
+            requireApproval(t);
+    default -> {}
+}
+```
+
+**对比旧写法**：
+
+```java
+// JDK 17：嵌套 if，读起来是两层判断
+if (e instanceof ToolCallStartEvent) {
+    ToolCallStartEvent t = (ToolCallStartEvent) e;
+    if ("delete_file".equals(t.getToolCallName())) {
+        ...
+    } else {
+        ...
+    }
+}
+```
+
+> `when` 把「类型判断 + 值判断」合并到一行，而且顺序在语法层面就表达了优先级。
+
+---
+
+## 7. `blockLast()` 和 `block()` 的区别？
+
+| | `block()` | `blockLast()` |
+| --- | --- | --- |
+| 适用类型 | **`Mono<T>`** | **`Flux<T>`** |
+| 行为 | 等那**一个**值 | 等**最后一个**元素（流结束） |
+| 用错会怎样 | 对 Flux 用 compile 就报错 | 对 Mono 用也报错 |
+
+```java
+// Mono（单值）→ block()
+Msg reply = agent.call(msg, ctx).block();
+
+// Flux（多值）→ blockLast()
+agent.streamEvents(msg, ctx)
+     .doOnNext(e -> render(e))
+     .blockLast();          // ← 等整条流跑完
+```
+
+**为什么 CLI 里可以阻塞**：`main` 线程本来就是阻塞的，整进程只跑一次。和 D1 讲的 `.block()` 道理一样 —— **进程边界阻塞是合理的**。
+
+**WebFlux 里绝对不行**：那会卡住 event loop，D11 会踩。
+
+**补一个容易混的**：
+
+```java
+// 如果你只想要 Flux 里所有元素（比如收集事件做统计）
+List<AgentEvent> all = agent.streamEvents(msg, ctx).collectList().block();
+//                                                          ^^^^^
+// collectList() 把 Flux 变成 Mono<List>，所以这里用 block()
+```
+
+> 判断口诀：**Flux 直接消费 → `blockLast()`；Flux 转成 Mono 后 → `block()`。**
+
+---
+
+## 8. 一次 call 里模型可能被调用几次？为什么？
+
+**至少 1 次，有工具调用时 = 「工具调用轮次 + 1」次。**
+
+我用一个带工具的问题实测了：
+
+```
+问题："请用 memory_search 工具搜索一下 'ReAct'，然后告诉我搜到了什么。"
+
+=== 事件统计 ===
+  AGENT_START                  1
+  MODEL_CALL_START             2      ← 模型被调用了 2 次
+  TEXT_BLOCK_START             2
+  TEXT_BLOCK_DELTA             180
+  TOOL_CALL_START              1      ← 1 次工具调用
+  TOOL_CALL_DELTA              8
+  TOOL_CALL_END                1
+  MODEL_CALL_END               2
+  TOOL_RESULT_START            1
+  TOOL_RESULT_TEXT_DELTA       1
+  TOOL_RESULT_END              1
+  AGENT_RESULT                 1
+  AGENT_END                    1
+```
+
+**为什么是 2 次**：
+
+```
+第 1 次模型调用
+  ↓ 模型说"我要调 memory_search，参数是 ReAct"
+  ↓
+执行工具，拿到结果
+  ↓
+第 2 次模型调用
+  ↓ 这次带上工具结果："搜索结果如下……，现在回答用户"
+  ↓
+输出最终答案
+```
+
+**模型本身不能执行工具**，只能"请求调用"。所以每次工具调用都需要**再问一次模型**，把结果喂回去。
+
+**公式**：
+
+```
+模型调用次数 = 工具调用轮次 + 1
+```
+
+**如果是两轮工具调用**（模型先查 A，发现不够又查 B）：
+
+```
+MODEL_CALL_START × 3
+TOOL_CALL_START  × 2
+```
+
+**这就是 ReAct 循环的物理形态**：Reasoning → Acting → Observation → Reasoning → ...
+
+**工程含义**：
+
+1. **每个工具调用都多一次模型调用 → 多一次 token 成本和延迟**
+2. `maxIters` 限制的是循环轮数，防止模型无限调工具
+3. 这也解释了为什么 `EXCEED_MAX_ITERS` 是一个事件类型 —— 它是真实会发生的
+
+---
+
+## 8 题里最值钱的三个
+
+| # | 结论 | 为什么值钱 |
+| --- | --- | --- |
+| 2 | **接口上找不到 ≠ 不存在** | 这是我真实犯的错，也是排查任何 API 的通用法则 |
+| 5 | **不是 sealed 就必须写 default** | 理解 sealed 的价值（编译期穷尽检查） |
+| 8 | **模型调用次数 = 工具轮次 + 1** | 直接影响成本估算和延迟预算 |
+
+---
+
 # 第十部分：复盘
 
 ```powershell
