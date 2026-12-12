@@ -368,6 +368,397 @@ return ToolResultBlock.error("订单不存在: " + orderId);
 
 ---
 
+# 第八部分之二：自测答案
+
+## 1. `readOnly` 和 `concurrencySafe` 分别影响什么？
+
+**两个完全不同维度的开关。**
+
+| 属性 | 回答的问题 | 框架用它做什么 |
+| --- | --- | --- |
+| `readOnly` | **会不会改世界？** | 权限系统可自动放行；D6 会用到 |
+| `concurrencySafe` | **两个调用同时跑会打架吗？** | 允许并行执行；false 则串行 |
+
+**「只读但不并发安全」的例子**：
+
+```java
+@Tool(name = "search_cache", description = "查缓存",
+      readOnly = true,        // 不改数据 ✓
+      concurrencySafe = false) // 但内部共享一个非线程安全的 LinkedHashMap ✗
+public String searchCache(String key) {
+    return cache.get(key);   // HashMap 并发读+写会出问题
+}
+```
+
+**为什么只读却不安全**：工具只读业务数据，但它用了**非线程安全的共享结构**（比如 `HashMap`、`SimpleDateFormat`、懒加载缓存）。
+
+**判断口诀**：
+
+```
+readOnly      看「副作用」—— 数据库、文件、外部服务有没有被改
+concurrencySafe 看「内部状态」—— 有没有共享可变对象
+```
+
+> 常见误区：以为 `readOnly=true` 就该配 `concurrencySafe=true`。**这两个要分开判断。**
+
+---
+
+## 2. 工具失败时，返回字符串和返回 `ToolResultBlock.error()` 有什么区别？
+
+**区别在于模型看到的「状态」不同。**
+
+| 写法 | 模型看到的 | 模型的反应 |
+| --- | --- | --- |
+| `return "找不到订单"` | 工具**执行成功**，输出是这句话 | 可能当成正常结果继续编 |
+| `return ToolResultBlock.error("订单不存在")` | 工具**执行失败**，原因明确 | 更可能换个方式重试 |
+
+**`ToolResultBlock` 有 `state` 字段**，`error()` 会把它设成失败态。框架序列化给模型时，失败态会被明确标记。
+
+**实际代码对比**：
+
+```java
+// ❌ 差：模型不知道这是失败
+@Tool(name = "cancel_order", description = "取消订单")
+public String cancelOrder(@ToolParam(name="orderId") String id) {
+    Order o = db.get(id);
+    if (o == null) return "找不到订单: " + id;    // 模型："哦，结果就是这句话"
+    ...
+}
+```
+
+```java
+// ✅ 好：明确告诉模型失败
+@Tool(name = "cancel_order", description = "取消订单")
+public ToolResultBlock cancelOrder(@ToolParam(name="orderId") String id) {
+    Order o = db.get(id);
+    if (o == null) return ToolResultBlock.error("订单不存在: " + id);
+    ...
+    return ToolResultBlock.text("已取消");
+}
+```
+
+**这条在 D6 会再出现**：被权限系统拒绝的工具调用，框架会自动变成模型可见的错误结果，所以模型能自己换路子。
+
+---
+
+## 3. 虚拟线程让单个任务变快了吗？
+
+**没有。单个任务的耗时完全不变。**
+
+**但 500 个阻塞任务的总耗时确实更短** —— 这是两个不同的问题。
+
+**实测数据**（`VirtualThreadBench`，500 任务 × 100ms 阻塞）：
+
+```
+平台线程池（固定 200 个）：340 ms
+虚拟线程（每任务一个）：  132 ms
+```
+
+**为什么差 2.5 倍**：
+
+```
+平台线程池：500 任务 / 200 线程 = 3 轮 × 100ms = 至少 300ms   ✓ 实测 340ms
+虚拟线程：  500 个同时等 100ms = 约 100ms + 调度开销        ✓ 实测 132ms
+```
+
+**关键概念：并发上限**
+
+| | 并发上限 | 提高上限的代价 |
+| --- | --- | --- |
+| 平台线程池 | = 池大小 | 每个线程约 1MB 栈，500 线程 = 500MB |
+| 虚拟线程 | ≈ 你想创建多少 | 每线程几百字节起，按需增长 |
+
+**所以准确的三句话**：
+
+1. 虚拟线程**不改变**单个任务耗时
+2. 虚拟线程**抬高并发上限**，所以阻塞任务的总耗时常常明显变短
+3. 「更省内存」是副产品，不是主因
+
+> ⚠️ 我之前一直说「虚拟线程不是更快，是更省」，那是**不完整的说法**。
+> 它说对了「单任务不变快」，但漏掉了「总耗时会变短」这个更实用的结论。已在课件和踩坑记录里改正。
+
+---
+
+## 4. 为什么不要用 `newFixedThreadPool` 池化虚拟线程？
+
+**因为虚拟线程的创建成本极低，池化是「用解决旧问题的手段，制造新问题」。**
+
+**平台线程为什么必须池化**：
+
+```
+创建 OS 线程 = 系统调用 + 分配 1MB 栈
+1000 次 = 1GB 内存 + 大量系统调用
+→ 必须复用
+```
+
+**虚拟线程为什么不需要池化**：
+
+```
+创建虚拟线程 = 分配一个对象（几百字节）+ 挂到调度器
+100 万个也就几百 MB，创建耗时微秒级
+→ 池化的收益 < 池化的复杂度
+```
+
+**池化虚拟线程的三个坏处**：
+
+1. **破坏语义**：虚拟线程的价值是「每任务一个」，池化后任务排队，达不到高并发
+2. **增加复杂度**：要调池大小，而池大小对虚拟线程没有意义（它不绑 OS 线程）
+3. **可能死锁**：如果任务内部又提交任务到同一个池，池满就死锁
+
+**正确写法**：
+
+```java
+// ✅ 每任务一个虚拟线程
+try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+    for (var task : tasks) executor.submit(task);
+}
+
+// ✅ 或用 Thread API 直接起
+Thread.ofVirtual().name("worker-" + i).start(runnable);
+```
+
+**唯一需要限流的场景**：你要保护**下游资源**（比如数据库连接数只有 20）。这时限制的应该是**信号量**，不是线程池：
+
+```java
+Semaphore dbPermits = new Semaphore(20);
+try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+    for (var task : tasks) {
+        executor.submit(() -> {
+            dbPermits.acquire();
+            try { return queryDb(task); } finally { dbPermits.release(); }
+        });
+    }
+}
+```
+
+> **核心区别**：线程池限的是「并发线程数」，信号量限的是「并发访问某个资源」。虚拟线程时代，你应该限后者。
+
+---
+
+## 5. JDK 21 里虚拟线程 + `synchronized` 会怎样？
+
+**会「钉住」（pin）carrier 线程，虚拟线程的优势直接消失。**
+
+**机制**：
+
+```
+虚拟线程进入 synchronized 块
+  ↓
+内部把 carrier 线程标记为「被占用」
+  ↓
+虚拟线程在块内阻塞（sleep / IO）
+  ↓
+carrier 无法被其他虚拟线程复用 ← 问题在这
+```
+
+**后果**：本来 1 个 carrier 能服务上千个虚拟线程，一旦被 pin 住就变成 1:1，退化回平台线程模型。
+
+**这个限制在 JDK 24 才修**（JEP 491：Synchronize Virtual Threads without Pinning）。
+
+**怎么避开**：
+
+```java
+// ❌ JDK 21 上会 pin
+synchronized (lock) {
+    Thread.sleep(100);     // carrier 被占住
+}
+
+// ✅ 用 ReentrantLock
+private final ReentrantLock lock = new ReentrantLock();
+lock.lock();
+try {
+    Thread.sleep(100);     // 让出 carrier
+} finally {
+    lock.unlock();
+}
+```
+
+**为什么 `ReentrantLock` 不 pin**：它基于 `LockSupport.park()`，虚拟线程 park 时能正确让出 carrier。
+
+**排查方法**：
+
+```powershell
+java -Djdk.tracePinnedThreads=full -cp ... YourMain
+```
+
+会打印出所有发生 pinning 的堆栈。
+
+**其他会 pin 的情况**（不止 `synchronized`）：
+
+- `Object.wait()`
+- native 方法（JNI）
+- 某些 `ClassLoader` 操作
+
+> 实践建议：**在虚拟线程里，看到 `synchronized` 就换 `ReentrantLock`。** 这是 JDK 21 的硬约束。
+
+---
+
+## 6. AgentScope 内部用响应式，那学虚拟线程有什么用？
+
+**因为你写的工具是阻塞的。**
+
+**AgentScope 的两层**：
+
+```
+框架层：Reactor（Mono/Flux）    ← 非阻塞，框架自己管好了
+你的层：@Tool 方法              ← 你很可能写成阻塞的
+```
+
+**典型场景**：
+
+```java
+@Tool(name = "query_db", description = "查数据库")
+public String queryDb(@ToolParam(name="sql") String sql) {
+    return jdbcTemplate.queryForObject(sql, String.class);   // ← 阻塞！
+}
+```
+
+**这个阻塞发生在哪里**：AgentScope 把它调度到 Reactor 的 `boundedElastic` 线程池上执行。
+
+**所以你需要知道的**：
+
+1. **理解阻塞的代价**：一个工具阻塞 2 秒，就占住一个 `boundedElastic` 线程 2 秒
+2. **知道池的大小限制**：默认 `boundedElastic` 是 10 × CPU 核数，超了就排队
+3. **知道三种解法**：
+   - 调大 `boundedElastic` 池（治标）
+   - 工具改成 `Mono` 返回（治本，但难写）
+   - 工具内部用虚拟线程池（折中）
+
+**虚拟线程在工具里的实际用法**：
+
+```java
+// 工具内部要并发查 10 个服务，用虚拟线程最省
+private static final ExecutorService IO = Executors.newVirtualThreadPerTaskExecutor();
+
+@Tool(name = "query_all", description = "并发查多个服务")
+public String queryAll() {
+    try (var scope = new StructuredTaskScope.ShutdownOnFailure()) {   // D13 会讲
+        ...
+    }
+}
+```
+
+**总结**：响应式解决「框架不阻塞」，虚拟线程解决「你的代码阻塞时怎么办」。**两者是互补的，不是替代。**
+
+---
+
+## 7. `@ToolParam` 的 `description` 为什么重要？
+
+**因为模型完全靠它决定传什么值。** 它没有任何其他信息来源。
+
+**模型看到的就是 JSON Schema**：
+
+```json
+{
+  "name": "get_order",
+  "description": "查询订单详情。只读，可并发调用。订单号形如 SO-2024-001",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "orderId": {
+        "type": "string",
+        "description": "订单号，形如 SO-2024-001"
+      }
+    },
+    "required": ["orderId"]
+  }
+}
+```
+
+**对比：差 description vs 好 description**
+
+| 写法 | 模型行为 |
+| --- | --- |
+| `description = "订单号"` | 可能传 `123`、`SO2024001`、`001` —— 各种格式 |
+| `description = "订单号，形如 SO-2024-001"` | 高概率传对格式 |
+
+**写 description 的三条法则**：
+
+1. **写「什么时候用」** —— 不只是"这是什么"
+   ```
+   ❌ "查询订单"
+   ✅ "查询订单详情。用户问到某笔订单的状态/金额时使用。"
+   ```
+
+2. **写「格式示例」** —— 参数最容易错在这
+   ```
+   ❌ "订单号"
+   ✅ "订单号，形如 SO-2024-001"
+   ```
+
+3. **写「边界」** —— 什么时候不该用
+   ```
+   ✅ "只查单笔订单。查用户所有订单请用 list_orders。"
+   ```
+
+**为什么这么重要**：D3 讲过，模型调用次数 = 工具轮次 + 1。**工具参数传错 → 多一轮调用 → 多一次 token 成本和延迟。**
+
+> description 写好，是最便宜的优化。
+
+---
+
+## 8. 一个工具返回 `void` 时，模型看到什么？
+
+**模型看到字符串 `(completed with no output)`。**
+
+我实际反编译确认了：这个字符串硬编码在 `io.agentscope.core.tool.DefaultToolResultConverter` 里。
+
+```java
+// 反编译看到的三处字符串常量
+String null                          // 返回 null 时先判空
+String (completed with no output)    // void 或 null 的最终输出
+String Failed to serialize result to JSON, falling back to toString()
+```
+
+**三种返回值对比**：
+
+| 返回 | 模型看到的 |
+| --- | --- |
+| `return "已取消";` | `已取消` |
+| `return null;` | `(completed with no output)` |
+| `public void xxx()` | `(completed with no output)` |
+
+**为什么这是坑**：
+
+模型看到 `(completed with no output)` 无法判断：
+- 是成功了但没内容？
+- 是失败了？
+- 是根本没执行？
+
+**正确做法**：
+
+```java
+// ❌ 不要用 void
+@Tool(name = "delete_file", description = "删除文件")
+public void deleteFile(String path) { Files.delete(Path.of(path)); }
+// 模型看到 (completed with no output)，不知道成没成功
+
+// ✅ 明确返回结果
+@Tool(name = "delete_file", description = "删除文件")
+public String deleteFile(String path) {
+    try {
+        Files.delete(Path.of(path));
+        return "已删除: " + path;
+    } catch (IOException e) {
+        return ToolResultBlock.error("删除失败: " + e.getMessage());
+    }
+}
+```
+
+> **原则：工具永远要「说出来」。** 成功说什么，失败说什么，别让模型猜。
+
+---
+
+## 8 题里最值钱的三个
+
+| # | 结论 | 为什么值钱 |
+| --- | --- | --- |
+| 3 | **虚拟线程抬高并发上限**，不是让单任务变快 | 直接决定你怎么做容量规划 |
+| 5 | **JDK 21 里 `synchronized` 会 pin carrier** | 虚拟线程最容易踩的坑 |
+| 8 | **`void` 会让模型看到「无输出」** | 一个字的改动，影响模型判断质量 |
+
+---
+
 # 第九部分：复盘
 
 ```powershell
