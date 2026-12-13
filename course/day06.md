@@ -128,17 +128,23 @@ public final class PermissionRule extends Record {
 | `ACCEPT_EDITS` | 自动接受编辑类操作 | 信任的编码场景 |
 | `EXPLORE` | 只读探索 | 让 agent 先看看代码 |
 | `BYPASS` | 全部放行，不问 | 沙箱环境 |
-| `DONT_ASK` | 从不询问，ASK 一律当 DENY | 无人值守批处理 |
+| `DONT_ASK` | ⚠️ 语义未验证清楚，见下 | 无人值守场景（待确认） |
 
-**`DONT_ASK` 值得注意**：它不是「全部拒绝」，而是「需要问的一律按拒绝处理」。这个语义在无人值守场景很重要 —— 不会因为没人回答而卡死。
+**⚠️ 关于 `DONT_ASK`，我实测发现有出入，别照抄**：
 
-```java
-var permState = PermissionContextState.builder()
-        .mode(PermissionMode.DONT_ASK)
-        .addAskRule("delete_file", rule)
-        .build();
-// 结果：delete_file 会被直接拒绝，而不是挂起等人
+我原以为它是「ASK 一律按 DENY 处理」。但实测对比 `DEFAULT` 和 `DONT_ASK` 两种模式，配了显式 `addAskRule` 之后：
+
 ```
+===== mode = DEFAULT =====
+  REQUIRE_USER_CONFIRM = 1
+
+===== mode = DONT_ASK =====
+  REQUIRE_USER_CONFIRM = 1     ← 和 DEFAULT 一样，没变成 DENY
+```
+
+**至少在「显式 addAskRule」这个场景下，`DONT_ASK` 没有改变行为。**
+
+可能它只管「没有显式规则时的默认兜底」，也可能管别的路径 —— 我没验证清楚。**用之前自己去翻官方文档，别信我的猜测。**
 
 ---
 
@@ -325,12 +331,61 @@ public static boolean isDangerous(Outcome o) {
 }
 ```
 
-**注意这里必须有 `default`** —— 因为有 `when` 守卫，编译器无法确定所有分支都覆盖了。
+**注意这里必须有 `default`**。
+
+但**原因不是「有 `when` 就必须 default」** —— 我实测发现这个说法不准确。真正的原因见下面。
+
+## 6.4.1 ⚠️ 我实测纠正了一个说法
+
+我原先写「有 `when` 守卫 → 必须 `default`」。**这个说法太粗。** 实测四种情况：
+
+| 情况 | 写法 | 结果 |
+| --- | --- | --- |
+| A | 无守卫，不写 `default` | ✅ 编译通过（穷尽检查生效） |
+| B | `case Circle c when ...` **+ 一个无守卫的 `case Circle c`** | ✅ 编译通过 |
+| C | 只有 `case Circle c when ...`，没有兜底的 Circle 分支 | ❌ **编译报错** |
+| D | 情况 C + `default` | ✅ 编译通过 |
+
+**情况 C 的实际报错**：
 
 ```
-无 when 守卫 + sealed → 不用 default（穷尽检查）
-有 when 守卫 + sealed → 必须 default（守卫可能不成立）
+[ERROR] switch 表达式不包含所有可能的输入值
 ```
+
+**准确的规则是**：
+
+```
+带守卫的 case 不算「覆盖了那个类型」
+```
+
+因为守卫可能不成立，那个值就会掉出去。所以：
+
+```java
+// ❌ 情况 C：Circle 只有带守卫的分支，r<=10 时没人接
+switch (s) {
+    case Circle c when c.r() > 10 -> "大圆";
+    case Rect r -> "矩形";
+}
+
+// ✅ 情况 B：补一个无守卫的 Circle 分支兜底
+switch (s) {
+    case Circle c when c.r() > 10 -> "大圆";
+    case Circle c -> "小圆";          // ← 兜住了 r<=10 的情况
+    case Rect r -> "矩形";
+}
+
+// ✅ 情况 D：或者用 default 兜
+switch (s) {
+    case Circle c when c.r() > 10 -> "大圆";
+    case Rect r -> "矩形";
+    default -> "其他";
+}
+```
+
+**为什么 AgentScope 那个例子必须 default**：`Deny` 和 `Rewrite` 都只有带守卫的分支，`Allow` 和 `Ask` 压根没出现 —— 漏得多，必须兜。
+
+> **教训**：`default` 的要求取决于「**每个 type 是否有无守卫的覆盖**」，不是「有没有 `when`」。
+> 这个区别在写 sealed 分支逻辑时很容易搞错。
 
 ## 6.5 实测输出
 
@@ -470,7 +525,299 @@ AI> 删除成功。工具返回的结果是：
 5. `ConfirmResult` 的三个参数各是什么？`rules` 为什么有用？
 6. 用户拒绝后，模型看到什么？它会怎么反应？
 7. sealed interface 相比普通抽象类，给 switch 带来什么保证？
-8. 为什么加了 `when` 守卫就必须写 `default`？
+8. 带 `when` 守卫的 case 算不算「覆盖了这个类型」？什么时候必须写 `default`？
+
+---
+
+# 第十部分之二：自测答案
+
+> 标注说明：✅实测 = 我跑过代码确认；📖采信 = 来自 API 签名或文档，未做行为验证。
+
+---
+
+## 1. `readOnly = false` 会让工具自动需要审批吗？为什么？
+
+**不会。** ✅实测
+
+`readOnly` 只是**声明**这个工具有副作用，供策略判断用。**默认策略是全放行。**
+
+**探针实测**（工具声明了 `readOnly=false`）：
+
+```
+TOOL_CALL_START        = 1
+REQUIRE_USER_CONFIRM   = 0     ← 一次都没触发
+ALL_TOOLS_DENIED       = 0
+```
+
+工具直接被调用了，没有任何审批。
+
+**为什么这样设计**：如果默认就审批，agent 一跑起来就卡住，根本没法用。**默认放行 + 显式收紧**才合理。
+
+**代价**：安全变成你的责任。
+
+```java
+// 必须显式配这个才会停
+var permState = PermissionContextState.builder()
+        .addAskRule("delete_file", new PermissionRule(
+                "delete_file", "", PermissionBehavior.ASK, "危险操作"))
+        .build();
+```
+
+> **通用教训**：任何「安全特性」都要问一句「默认值是开还是关」。📖
+
+---
+
+## 2. `PermissionBehavior` 有哪四个值？`PASSTHROUGH` 和 `ALLOW` 有什么区别？
+
+四个值（✅反编译确认存在）：
+
+```java
+ALLOW        直接放行
+DENY         直接拒绝
+ASK          停下来问人
+PASSTHROUGH  不表态，交给下一层
+```
+
+**`PASSTHROUGH` vs `ALLOW` 的关键区别**：
+
+| | `ALLOW` | `PASSTHROUGH` |
+| --- | --- | --- |
+| 语义 | **我明确决定：放行** | **我不决定：交给别人** |
+| 决策链上 | 终止决策 | 继续往下走 |
+| 典型用途 | 白名单命中 | 分层配置，本层不关心 |
+
+**举例**：
+
+```java
+// ALLOW：我确定这个工具安全
+PermissionDecision.allow("只读操作");
+
+// PASSTHROUGH：这条规则不适用，让默认策略或下层规则决定
+PermissionDecision.passthrough("不在我的管辖范围");
+```
+
+> 📖 注：`PASSTHROUGH` 的具体传递机制我没做行为验证，以上是语义推断。
+
+---
+
+## 3. `PermissionMode` 的 `DONT_ASK` 是什么语义？为什么无人值守场景要用它？
+
+⚠️ **这条我实测后发现问题，如实说明。**
+
+**我原以为**：`DONT_ASK` 会把 ASK 一律转成 DENY。
+
+**实测（`DontAskProbe`）**：
+
+```
+===== mode = DEFAULT =====
+  TOOL_CALL_START      = 1
+  REQUIRE_USER_CONFIRM = 1
+  TOOL_RESULT_START    = 0
+
+===== mode = DONT_ASK =====
+  TOOL_CALL_START      = 1
+  REQUIRE_USER_CONFIRM = 1     ← 和 DEFAULT 一样，没有转成 DENY
+  TOOL_RESULT_START    = 0
+```
+
+**结论：至少在「显式 addAskRule」这个场景下，`DONT_ASK` 并没有改变行为。**
+
+**可能的解释**（📖 未验证）：
+- `DONT_ASK` 影响的是**没有显式规则时的默认行为**，而显式 `addAskRule` 优先级更高
+- 或者它影响的是别的路径（比如框架内置工具的兜底询问）
+
+**我查过的**：`PermissionMode` 有 5 个值（`DEFAULT` / `ACCEPT_EDITS` / `EXPLORE` / `BYPASS` / `DONT_ASK`），✅反编译确认。`PermissionEngine` 里有引用 `DONT_ASK`。
+
+**但具体语义我没有验证清楚。** 这条留给以后深入，或者你去翻官方文档确认。
+
+> **诚实记一笔**：我在课件正文里写的「DONT_ASK 把 ASK 当 DENY」**是错的**，已经在正文里改掉了。**遇到不确定的，宁可说不确定。**
+
+---
+
+## 4. HITL 三拍分别做什么？
+
+```
+第一拍：暂停 —— 发现需要审批
+第二拍：决策 —— 人给答案
+第三拍：恢复 —— 把答案送回去继续
+```
+
+**详细**：
+
+| 拍 | 做什么 | 关键 API |
+| --- | --- | --- |
+| 1 | 从事件流里找 `RequireUserConfirmEvent` | `getReplyId()` + `getToolCalls()` |
+| 2 | 构造 `ConfirmResult(confirmed, toolCall, rules)` | 每个待确认调用一个 |
+| 3 | metadata 塞两个 key，重新 `call` | `METADATA_CONFIRM_RESULTS` + `METADATA_CONFIRM_REQUEST_REPLY_ID` |
+
+**为什么叫「拍」**：三拍像打拍子，一环扣一环。少了任何一拍都接不上。
+
+**最容易漏的**：第三拍要**两个** metadata key。只给结果不给 replyId，框架不知道对应哪次请求。
+
+---
+
+## 5. `ConfirmResult` 的三个参数各是什么？`rules` 为什么有用？
+
+构造签名（✅反编译确认）：
+
+```java
+ConfirmResult(boolean confirmed, ToolUseBlock toolCall, List<PermissionRule> rules)
+```
+
+| 参数 | 作用 |
+| --- | --- |
+| `confirmed` | 同意还是拒绝 |
+| `toolCall` | 针对哪个调用（必须用事件里给的原对象） |
+| `rules` | 接受哪些规则 |
+
+**`rules` 的价值：让审批「一次性」变「长期有效」。**
+
+场景：
+
+```
+第一次删文件 → 弹审批 → 用户选「批准，并且以后这类都别再问」
+  ↓
+rules 里带一条 PermissionRule（behavior=ALLOW）
+  ↓
+规则持久化到权限引擎
+  ↓
+下次删同类文件 → 直接放行，不再打扰
+```
+
+**没有 `rules` 会怎样**：每次都要问，用户体验极差。
+
+**反过来也要小心**：`rules` 如果用错（比如一次批准就允许所有删除），会把安全边界打穿。**「接受建议规则」这个按钮，要想清楚再点。**
+
+---
+
+## 6. 用户拒绝后，模型看到什么？它会怎么反应？
+
+**模型看到 `Permission denied by user（用户拒绝了该操作）`。** ✅实测
+
+**完整实测输出**（选 `n`）：
+
+```
+你> 帮我把 /tmp/test.txt 删掉。
+AI> ⚠️ 需要审批（1 个调用）
+[需要审批] 工具: delete_file  参数: {path=/tmp/test.txt}
+批准吗？(y/n) > n
+[决策] 拒绝，正在继续…
+
+AI> 删除操作没有成功，工具返回的结果是：
+    **Permission denied by user（用户拒绝了该操作）**。
+    系统弹出了权限确认，但这次没有被批准。如果这确实是你要删的文件，
+    请重新发起请求，并在弹窗中确认放行…
+```
+
+**模型的三层反应**：
+
+1. **准确识别**：知道这是「用户拒绝」而不是「执行失败」
+2. **如实转述**：把原始错误信息告诉用户
+3. **给替代方案**：建议重新发起并确认
+
+**对比批准分支**（✅实测）：
+
+```
+[决策] 批准，正在继续…
+AI> 删除成功。工具返回的结果是：
+> ✅ 已删除（模拟）: /tmp/test.txt
+```
+
+**两个分支模型都没有编造**，严格基于工具返回的内容回答。
+
+> **原理**：被拒的调用变成**模型可见的错误结果**，和 D4 讲的「工具失败要明确说出来」是同一个机制。
+
+---
+
+## 7. sealed interface 相比普通抽象类，给 switch 带来什么保证？
+
+**编译期穷尽检查：漏一个实现就编译不过。** ✅实测
+
+```java
+sealed interface Outcome permits Allow, Deny, Ask, Rewrite {}
+```
+
+```java
+// 没有 default，编译器保证覆盖全部
+return switch (o) {
+    case Allow a -> ...;
+    case Deny d -> ...;
+    case Ask k -> ...;
+    case Rewrite r -> ...;
+};
+```
+
+**普通抽象类的对比**：
+
+| | 普通 abstract class | sealed |
+| --- | --- | --- |
+| 子类数量 | 未知（任何地方都能 extends） | **封闭**，`permits` 列出来 |
+| switch 穷尽检查 | ❌ 必须 `default` | ✅ **可省 default** |
+| 新增子类时 | 静默漏处理 | **编译报错** |
+
+**最大价值**：**把运行时的「漏处理」提前到编译期。**
+
+> 实际场景：D19 讲权限、D13 讲子 agent 类型时，sealed 能保证你升级框架版本后，编译器提醒你处理新增的类型。
+
+---
+
+## 8. 带 `when` 守卫的 case 算不算「覆盖了这个类型」？什么时候必须写 `default`？
+
+**不算。带守卫的 case 不覆盖那个类型。**
+
+**这条我实测了四种情况** ✅：
+
+| 情况 | 写法 | 结果 |
+| --- | --- | --- |
+| A | 无守卫，不写 `default` | ✅ 编译通过 |
+| B | `case Circle c when ...` **+ 一个无守卫的 `case Circle c`** | ✅ 编译通过 |
+| C | 只有 `when` 版本，没有兜底的 Circle 分支 | ❌ 编译报错 |
+| D | 情况 C + `default` | ✅ 编译通过 |
+
+**情况 C 的实际报错**：
+
+```
+[ERROR] switch 表达式不包含所有可能的输入值
+```
+
+**准确规则**：
+
+```
+带守卫的 case 不算覆盖 —— 因为守卫可能不成立，值会掉出去
+```
+
+```java
+// ❌ 情况 C：r <= 10 的 Circle 没人接
+switch (s) {
+    case Circle c when c.r() > 10 -> "大圆";
+    case Rect r -> "矩形";
+}
+
+// ✅ 情况 B：补无守卫的 Circle 兜底
+switch (s) {
+    case Circle c when c.r() > 10 -> "大圆";
+    case Circle c -> "小圆";          // ← 兜住 r<=10
+    case Rect r -> "矩形";
+}
+```
+
+**所以必须写 `default` 的条件是**：
+
+> **某个类型只有带守卫的分支，没有无守卫的兜底。**
+
+**不是「有 `when` 就必须 default」** —— 这个说法我原先写错了，实测后改正。
+
+> **教训**：语法规则要精确。「A 情况下需要 B」和「有 A 就需要 B」是两回事。
+
+---
+
+## 8 题里最值钱的三个
+
+| # | 结论 | 为什么值钱 |
+| --- | --- | --- |
+| 1 | **权限默认全放行**，`readOnly=false` 不等于要审批 | 安全是显式配置出来的，不是默认给的 |
+| 6 | **被拒绝的调用会变成模型可见的错误** | 模型能自己解释并给替代方案 |
+| 8 | **带守卫的 case 不算覆盖** | 精确理解 sealed 的穷尽规则 |
 
 ---
 
