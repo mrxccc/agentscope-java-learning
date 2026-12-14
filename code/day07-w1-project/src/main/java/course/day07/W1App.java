@@ -51,8 +51,18 @@ public class W1App {
         var toolkit = new Toolkit();
         toolkit.registerTool(new ProjectTools());
 
-        // D6：写操作全部要审批。默认是全放行，必须显式配。
+        // D6 关键：一旦配了 permissionContext，**没显式规则的工具有都会被当成 ASK**。
+        // 实测：只配 close_ticket 的 ask，list_tickets 也会弹审批。
+        // 所以只读工具必须显式 allow。
         var perm = PermissionContextState.builder()
+                // 只读工具：显式放行，不打扰
+                .addAllowRule("list_tickets", new PermissionRule(
+                        "list_tickets", "", PermissionBehavior.ALLOW, "只读"))
+                .addAllowRule("get_ticket", new PermissionRule(
+                        "get_ticket", "", PermissionBehavior.ALLOW, "只读"))
+                .addAllowRule("now_time", new PermissionRule(
+                        "now_time", "", PermissionBehavior.ALLOW, "只读"))
+                // 写操作：要审批
                 .addAskRule("close_ticket", new PermissionRule(
                         "close_ticket", "", PermissionBehavior.ASK, "关闭工单是写操作"))
                 .addAskRule("create_ticket", new PermissionRule(
