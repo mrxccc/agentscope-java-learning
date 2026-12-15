@@ -270,6 +270,42 @@ public String storeUserId() { return userId; }
 
 ---
 
+# 八之二、自测答案
+
+**1. 四种 store 各用在哪？重启后还在吗？**
+InMemory → 单测，丢失。JsonFile → 单机开发，保留。Redis → 多副本生产，保留。MySQL → 要审计报表，保留。✅ 实测前两个：内存新建实例读 `(无)`，文件读 `summary-s1`。
+
+**2. 存储只有几个参数？租户怎么进去？**
+三个：`agentId` / `userId` / `sessionId`，**没有租户参数**。
+只能拼进字符串：`storeUserId() = tenantId + ":" + userId`。
+
+**3. 拼 key 有什么风险？三种防护手段？**
+值里含分隔符会碰撞：`"t:001"+"alice"` 和 `"t"+"001:alice"` 撞上。
+防护：① 校验 id 格式只允许 `[a-zA-Z0-9_-]`；② 用不可能出现的分隔符（如 `\u0001`）；③ 长度前缀 `"5:t-001"`。
+
+**4. 为什么 agentId 不拼进 userId？**
+`agentId` 在存储里是独立参数（三级目录顶层）。拼进 `userId` 会变成四层，破坏框架约定。
+正确做法：`agentId` 走 `storeSessionId()` 或原参数，租户只拼 `userId`。
+
+**5. 换 store 为什么不用改业务代码？**
+因为都实现 `AgentStateStore` 接口。业务代码只调 `save`/`get`，不知道底层是内存还是文件。
+✅ 实测：同一段代码跑 memory 和 file，输出完全一样。
+
+**6. record 作主键比普通 class 好在哪？**
+不可变（final + 自动生成）+ 自带 `equals`/`hashCode`（能当 Map key）+ 自带 `toString`（日志可读）。
+普通 class 要写 30 行样板，漏 `hashCode` 放 Map 里就找不到。
+
+**7. `Optional.map` 相比 `if (x != null)` 好在哪？**
+空值自动短路，不用三层嵌套。
+`store.get(...).map(AgentState::getSummary).orElse("(无)")` 一行搞定，老写法要三层判断。
+
+**8. `Optional` 的两个反模式？**
+① `if (opt.isPresent()) return opt.get()` —— 等于没用 Optional，该用 `orElse`/`map`。
+② 把 `Optional` 当字段或方法参数 —— 字段用 `null` 更清楚。
+**只在「方法返回值可能为空」时用。**
+
+---
+
 # 九、复盘
 
 ```powershell
