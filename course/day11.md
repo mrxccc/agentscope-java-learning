@@ -101,7 +101,7 @@ public String chat(...) {
 **为什么错**：
 
 ```
-Netty event loop 只有 CPU 核数 × 2 个线程（本机 8 核 → 16 个）
+Netty event loop 默认 = CPU 逻辑核数（本机 16 核 → 16 个，懒启动）
     ↓
 一个 block() 占住一个 event loop 线程
     ↓
@@ -574,7 +574,7 @@ INFO  c.d.ChatController - 客户端断开，取消 run=xxxxx
 # 十一、自测
 
 1. 为什么聊天用 SSE 而不是 WebSocket？各举一个必须用对方的场景。
-2. Controller 里为什么不能 `.block()`？在 8 核机器上大概第几个并发请求会假死？
+2. Controller 里为什么不能 `.block()`？本机（16 核）大概第几个并发请求会假死？
 3. `streamEvents` 和 `prepareRun` 该用哪个？为什么？
 4. 客户端断开不取消会发生什么？损失是什么？
 5. 为什么不能把 31 种事件全推给前端？至少说两个理由。
@@ -587,34 +587,49 @@ INFO  c.d.ChatController - 客户端断开，取消 run=xxxxx
 
 # 十二、自测答案
 
+> 每题 3–5 行。带 ✅ 的是本课实测过的，带 💭 的是推断。
+
 **1. 为什么 SSE？**
-聊天是单向推流，SSE 就是普通 HTTP，浏览器 `EventSource` 自动重连。
-必须 WebSocket：协同编辑（双向高频）、在线游戏。必须 SSE：服务端单向广播（通知、行情）。
+聊天是单向推流（客户端只发一次问题），SSE 就是普通 HTTP，`EventSource` 还自带断线重连。
+必须 WebSocket：协同编辑、在线游戏（双向高频）。必须 SSE：通知、行情、日志广播（单向）。
 
 **2. 为什么不能 block？**
-Netty event loop 线程数 ≈ CPU 核数 × 2。8 核 → 16 个线程，第 17 个并发请求就 accept 不了，整个服务假死。而且不报错，压测才暴露。
+Netty event loop 默认 = CPU 逻辑核数。本机 16 核，实测并发打满时正好 16 个 `reactor-http-nio` 线程。✅
+一个 `block()` 占死一个线程，第 17 个请求连 TCP 都 accept 不了 —— 服务假死，且**不报错**，只有压测才暴露。
+注意 event loop 是懒启动的：空闲时只有 1 个线程，压上来才涨到上限。✅
 
 **3. 用哪个？**
-`prepareRun`。它有 `AgentRun` 句柄，`run.cancel()` 能确定中断模型调用；`streamEvents` 只能靠取消订阅，不保证传到模型层。
+`prepareRun`。它返回 `AgentRun` 句柄，有 `runId()` / `status()` / `cancel()`。
+`streamEvents` 只能靠取消订阅，不保证传到模型层，也拿不到 runId 打日志。
+实测：`run.cancel()` 后服务端立刻停止产生 delta。✅
 
 **4. 断开不取消会怎样？**
-run 状态还是 RUNNING，模型继续生成，token 照扣，直到自然结束。损失是钱 + 并发槽位被占。
+run 还是 RUNNING，模型继续生成，输出没人接，**token 照扣**到自然结束。
+损失两样：钱，和被占住的并发槽位（长回答可能占几十秒）。
+SSE 场景下这个损失是默认发生的 —— 不写 `doOnCancel` 就一定有。✅
 
-**5. 为什么不全推？**
-① 带宽翻几倍；② 前端要认识 31 种事件，等于把内部结构变成对外契约；③ `ToolResultTextDeltaEvent` 可能带敏感数据。
+**5. 为什么不全推 31 种？**
+① 带宽：一次回答 71 个 delta，全推能翻三倍；② 前端要认识 31 个事件名，内部结构就变成对外契约，以后改不动；③ `ToolResultTextDeltaEvent` 可能带工具返回的敏感数据。💭
+原则：事件流是内部实现，SSE 事件名是对外契约，中间必须有翻译层。
 
 **6. 心跳为什么写？**
-中间代理（Nginx 60s、SLB 60s）会掐掉空闲长连接。合并无限流要注意：`merge` 要**所有流都结束**才结束，无限流必须用 `takeUntilOther` 给它终止信号，否则 `concatWith` 的收尾事件永远发不出。
+中间代理会掐空闲长连接：Nginx `proxy_read_timeout` 60s、阿里云 SLB 60s、有的网关 30s。
+合并无限流要注意：`merge` 要**所有上游都结束**才结束。`Flux.interval` 永不结束，所以必须 `takeUntilOther(bodyFinished)` 给它终止信号。
+否则 `concatWith` 的 `done` 永远发不出 —— 实测：修复前 `done` 0 个，修复后 1 个。✅
 
 **7. `%` 怎么写？**
-写 `%%`。写单个 `%` 抛 `UnknownFormatConversionException`，报错信息指向后面的字符（如 `';'`），极不直观。
+写 `100%%`。写单个 `%` 抛 `UnknownFormatConversionException: Conversion = ';'`（实测）。✅
+报错指向 `%` **后面**那个字符，完全不提 `%`，所以看到这个异常先全文搜 `%`。
+另外参数个数不匹配是**运行期**报错：`MissingFormatArgumentException: Format specifier '%s'`（实测）。✅
 
 **8. 缩进由什么决定？**
-结尾 `"""` 那一行的位置。它左边的空格数就是「公共缩进基准」，内容里少于这个数的空格被裁掉。
+结尾 `"""` 那一行的位置。它左边的空格数就是公共缩进基准，内容里少于这个数的空格被裁掉，多出来的保留。
+所以 `"""` 顶格写，内容就会带着缩进输出；对齐写才干净。
 
 **9. 为什么 onErrorDropped？**
-`cancel()` 中断了模型 HTTP 客户端里阻塞的 read，`java.net.http` 抛 `InterruptedException` → `UncheckedIOException`。此时订阅者已走，异常无人接，Reactor 打 ERROR。
-处理：`Hooks.onErrorDropped` 里**沿整条 cause 链**找 `InterruptedException` / `CancellationException` / `InterruptedIOException`，命中就降级 DEBUG，其余照常 ERROR。
+`cancel()` 中断了模型 HTTP 客户端里阻塞的 read，`java.net.http` 抛 `InterruptedException` → `IOException` → `UncheckedIOException`（三层）。✅
+此时订阅者已走，异常无人接收，Reactor 只能 dropped 并打 ERROR。
+处理：`Hooks.onErrorDropped` 里**沿整条 cause 链**找这三类，命中降级 DEBUG，其余照常 ERROR —— 别把真错误一起吞了。
 
 ---
 
