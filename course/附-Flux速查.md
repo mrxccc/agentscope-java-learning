@@ -21,6 +21,77 @@ Flux<T> = 一条流水线，会产出 0~N 个 T
 
 ---
 
+# 一之二、和 Stream API 对照
+
+## 类比
+
+**Stream = 分拣流水线**：货已经全堆在桌上（`List` 在内存里），机器一开从第一个分到最后一个，分完机器就报废 —— 同一个 Stream 不能再用第二次。
+
+**Flux = 自来水管**：管子先装好（写链式代码），不拧龙头不出水（不订阅不执行）。水随时间流过来，随时能关（`cancel`），关了还能再拧开（可重复订阅）。
+
+## 差异表
+
+| 维度 | Stream | Flux |
+| --- | --- | --- |
+| 元素从哪来 | 内存里已有的集合 | 随时间到达（网络、磁盘、模型） |
+| 谁驱动 | 调用线程**拉**（pull） | 数据源**推**（push） |
+| 时间 | 所有元素同时在手 | 元素之间有间隔 |
+| 数量 | 有限 | 0~N，**可以无限** |
+| 能否重跑 | ❌ 消费一次就废 | ✅ 每次订阅重跑 |
+| 能否取消 | ❌ | ✅ `cancel` 信号 |
+| 出错 | 抛异常，链直接断 | `onError` 信号，可恢复 |
+| 等待时 | **占着线程干等** | 不占线程 |
+
+## 写法对照
+
+```java
+// Stream
+List<String> a = Stream.of("a","bb","ccc")
+        .filter(s -> s.length() > 1)
+        .map(String::toUpperCase)
+        .toList();          // ← 终止操作，此刻才真的跑
+
+// Flux
+Flux<String> b = Flux.just("a","bb","ccc")
+        .filter(s -> s.length() > 1)
+        .map(String::toUpperCase);
+// 到这里什么都没发生
+b.subscribe(System.out::println);   // ← 订阅才跑
+```
+
+`filter` / `map` 名字一模一样，已有的 Stream 经验大部分能直接搬。
+
+## 三个真差别
+
+**① 驱动者不同**：Stream 靠终止操作同步驱动，调用线程站那儿等；Flux 靠订阅异步驱动，留个电话就走。等外卖的类比：Stream 站门口干等，Flux 留电话回去干别的。
+
+**② Flux 可重复订阅**
+
+```java
+Stream<String> s = Stream.of("a","b");
+s.count();  s.count();   // 💥 stream has already been operated upon
+
+Flux<String> f = Flux.just("a","b");
+f.subscribe(System.out::println);   // 每次订阅都从头跑
+f.subscribe(System.out::println);   // 没问题
+```
+
+**Flux 是「配方」，不是「结果」。** 这就是 `agent.streamEvents(...)` 那行不发请求的原因。
+
+**③ 能取消、能无限**
+
+```java
+Flux.interval(Duration.ofSeconds(1)).take(5).subscribe(System.out::println);
+```
+
+## 为什么 AgentScope 用 Flux
+
+agent 一次回答要等网络（模型 → 工具 → 模型）。用 Stream 调用线程全程被占着干等；用 Flux 等的时候线程被释放，能服务别的用户。
+
+**所以 D11 的 Controller 不能 `block()`** —— 那等于把 Flux 硬掰回 Stream 的用法，把 event loop 线程占死。
+
+---
+
 # 二、课程用到的 12 个
 
 ## 变换类
