@@ -9,6 +9,7 @@
 
 ```
 Flux<T> = 一条流水线，会产出 0~N 个 T
+Mono<T> = 同一条流水线，但只产出 0 或 1 个 T
 操作符   = 流水线上的加工站
 订阅     = 按下启动按钮（不订阅，什么都不发生）
 ```
@@ -18,6 +19,64 @@ Flux<T> = 一条流水线，会产出 0~N 个 T
 1. **不订阅不执行**。`agent.streamEvents(...)` 这一行本身不发请求。
 2. **每个操作符都返回新的 Flux**。所以能一直链下去，原对象不变。
 3. **`block()` 是唯一让流水线真的跑起来的「同步」方式**，也是 WebFlux 里唯一不能用的。
+
+---
+
+# 一之一、Flux 和 Mono 的关系
+
+**Mono 不是「同步版 Flux」，它就是元素个数为 0 或 1 的 Flux。** 惰性、可订阅、可链式，全都一样。
+
+| | 元素个数 | 课程里的例子 |
+| --- | --- | --- |
+| `Flux<T>` | 0 ~ N | `streamEvents()` → 一堆事件 |
+| `Mono<T>` | 0 或 1 | `call()` → 一个最终回复 |
+
+**为什么要有两个类型**：类型本身表达意图。看到 `Mono` 就知道「最多一个」，看到 `Flux` 就知道「可能很多」，不用看文档。
+
+## 操作符几乎通用（实测）
+
+```java
+Mono.just("hello")
+    .doOnNext(s -> print("doOnNext: " + s))
+    .map(String::toUpperCase)
+    .flatMap(s -> Mono.just(s + "!"))
+    .subscribe(s -> print("最终: " + s));
+```
+
+```
+doOnNext: hello
+最终: HELLO!
+```
+
+`map` / `flatMap` / `doOnNext` / `doOnError` / `onErrorResume` —— Flux 学的全能用在 Mono 上。
+
+## 空 Mono
+
+```java
+Mono.<String>empty().subscribe(v -> ..., e -> ..., () -> print("[直接结束，没有任何元素]"));
+```
+
+```
+[空 Mono：直接结束，没有任何元素]
+```
+
+不报错，不给值，就是「什么都没有」。**这就是 `flatMap` 里用 `Mono.empty()` 而不是 `null` 的原因** —— null 会抛 NPE。
+
+## 互相转换（实测）
+
+```java
+flux.next()          // 只取第一个     → Mono<T>
+flux.collectList()   // 全收成一个 List → Mono<List<T>>
+flux.count()         // 收成一个 Long   → Mono<Long>
+mono.flux()          // 变成 0 或 1 个   → Flux<T>
+```
+
+## 终止方法不同
+
+```java
+mono.block()       // Mono 用 block()
+flux.blockLast()   // Flux 用 blockLast()
+```
 
 ---
 
