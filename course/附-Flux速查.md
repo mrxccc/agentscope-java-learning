@@ -1,0 +1,259 @@
+# 附 · Flux 速查（只讲课程用到的）
+
+> 用途：D3 / D11 学不动时回来翻这一页。
+> 全文只覆盖课程实际用到的 12 个 API，不讲用不上的。
+
+---
+
+# 一、一句话理解
+
+```
+Flux<T> = 一条流水线，会产出 0~N 个 T
+操作符   = 流水线上的加工站
+订阅     = 按下启动按钮（不订阅，什么都不发生）
+```
+
+**三个必须记住的事实**：
+
+1. **不订阅不执行**。`agent.streamEvents(...)` 这一行本身不发请求。
+2. **每个操作符都返回新的 Flux**。所以能一直链下去，原对象不变。
+3. **`block()` 是唯一让流水线真的跑起来的「同步」方式**，也是 WebFlux 里唯一不能用的。
+
+---
+
+# 二、课程用到的 12 个
+
+## 变换类
+
+### `map` — 一对一转换
+
+```java
+flux.map(ev -> ev.getType())          // 每个元素换成另一个值
+```
+
+进来 N 个，出去 N 个，一一对应。
+
+**什么时候用**：想把每个元素变成别的东西。
+
+### `flatMap` — 一对一转换，但结果是 Flux/Mono
+
+```java
+.flatMap(ev -> switch (ev) {
+    case TextBlockDeltaEvent t -> Mono.just(sse("delta", t.getDelta()));
+    case ToolCallStartEvent  t -> Mono.just(sse("tool",  t.getToolCallName()));
+    default -> Mono.empty();          // 变成「空」，等于过滤掉
+})
+```
+
+**和 `map` 的区别**：`map` 的返回值得是普通对象；`flatMap` 的返回值必须是 `Flux`/`Mono`。
+
+**为什么 D11 用 `flatMap` 不用 `filter + map`**：`Mono.empty()` 天然表达「这个元素不要」，一步完成过滤+转换。
+
+## 观察类（只看不改）
+
+### `doOnNext` — 每个元素到了就做点事，不改元素
+
+```java
+.doOnNext(e -> System.out.print(((TextBlockDeltaEvent) e).getDelta()))
+```
+
+**D3 的打字机就是它**。它是「副作用」，不改变流的内容。
+
+**和 `map` 的区别**：`doOnNext` 返回 `void`，流里的元素原样往下走；`map` 会替换元素。
+
+### `doFinally` — 流结束时（无论正常/异常/取消）执行一次
+
+```java
+.doFinally(sig -> bodyFinished.tryEmitEmpty())     // D11 用它通知心跳停
+```
+
+`sig` 有四种：`onComplete` / `onError` / `cancel` / `onComplete`（正常）。
+
+**关键**：它一定执行，所以适合做「清理」「通知别人我结束了」。
+
+### `doOnCancel` — 下游取消时执行
+
+```java
+.doOnCancel(() -> run.cancel())        // D11 客户端断开时取消模型调用
+```
+
+**和 `doFinally` 的区别**：`doOnCancel` 只在取消时执行；`doFinally` 任何结束方式都执行。
+
+### `doOnError` — 出错时看一眼，不处理
+
+```java
+.doOnError(e -> log.error("炸了", e))
+```
+
+只看不救，错误继续往下传。要救用 `onErrorResume`。
+
+## 错误处理
+
+### `onErrorResume` — 出错了换个流顶上
+
+```java
+.onErrorResume(e -> Flux.just(sse("error", e.getClass().getSimpleName())))
+```
+
+**D11 用它把取消的异常变成空流**：`e instanceof CancellationException ? Flux.empty() : ...`
+
+**和 `doOnError` 的区别**：`onErrorResume` 会**替换**错误流，下游看不到异常了。
+
+## 拼接类
+
+### `concatWith` — 后面接一个，**前一个结束后**才开始
+
+```java
+run.stream().concatWith(Mono.just(doneEvent))
+```
+
+**顺序**：A 的全部元素 → B 的全部元素。
+
+### `mergeWith` / `Flux.merge` — 两个流同时跑，交织输出
+
+```java
+Flux.merge(body, heartbeat)          // 正文和心跳同时发
+```
+
+**顺序**：谁先来谁先出，不保证顺序。
+
+**⚠️ 最大的坑**：`merge` 要**所有上游都结束**才结束。混进一个无限流（如 `Flux.interval`），整个流就永不结束，**而且不报错**。
+
+### `takeUntilOther` — 收到另一个流的信号就停
+
+```java
+Flux.interval(Duration.ofSeconds(15))
+    .takeUntilOther(bodyFinished.asMono())      // body 结束，心跳也停
+```
+
+**专门用来给无限流刹车**。
+
+## 终止类
+
+### `block` / `blockLast` — 同步等待
+
+```java
+mono.block()            // Mono：等那一个值
+flux.blockLast()        // Flux：等最后一个元素，然后返回
+```
+
+**只在 CLI / 测试 / main 里用**。WebFlux 的 Controller 里用了就是灾难（占死 event loop）。
+
+---
+
+# 三、一张对照表
+
+| 想做 | 用 |
+| --- | --- |
+| 每个元素变成另一个值 | `map` |
+| 每个元素变成 0 个或多个 | `flatMap` |
+| 只看一眼，不改 | `doOnNext` |
+| 结束时清理 | `doFinally` |
+| 取消时清理 | `doOnCancel` |
+| 出错了记日志 | `doOnError` |
+| 出错了换条路 | `onErrorResume` |
+| A 完了再接 B | `concatWith` |
+| A 和 B 同时跑 | `merge` |
+| 给无限流刹车 | `takeUntilOther` |
+| 同步等结果（CLI） | `block` / `blockLast` |
+
+---
+
+# 四、最容易混的三对
+
+## `map` vs `flatMap`
+
+```java
+flux.map(x -> x.length())              // 返回 int
+flux.flatMap(x -> Flux.just(x.length()))  // 返回 Flux<Integer>
+```
+
+判断：**返回值是不是 Flux/Mono**。是 → `flatMap`；不是 → `map`。
+
+`flatMap` 的名字里 "flat" 就是「把嵌套的流压平」：`Flux<Flux<T>>` → `Flux<T>`。
+
+## `doOnNext` vs `map`
+
+```java
+.doOnNext(e -> log(e))       // 元素原样往下走，你只是看了一眼
+.map(e -> e.getType())       // 元素被换掉了
+```
+
+判断：**下游拿到的东西变没变**。
+
+## `concatWith` vs `merge`
+
+```java
+A.concatWith(B)     // A1 A2 A3 B1 B2     严格顺序
+Flux.merge(A, B)    // A1 B1 A2 B2 ...    同时跑
+```
+
+判断：**B 需不需要等 A 结束**。
+
+---
+
+# 五、读链式代码的方法
+
+看到一长串操作符，**从上往下读，每行问一句「这行之后，流里是什么」**。
+
+以 D11 的 SSE 端点为例：
+
+```java
+run.stream()                                    // 流里是 AgentEvent
+    .onErrorResume(CancellationException.class, e -> Flux.empty())   // 还是 AgentEvent，取消时变空
+    .flatMap(ev -> switch (ev) { ... })         // 变成 ServerSentEvent
+    .concatWith(Mono.fromSupplier(() -> sse("done", run.runId())))   // 末尾多一个 done
+    .doFinally(sig -> bodyFinished.tryEmitEmpty())                   // 不变，只通知
+```
+
+读法：
+
+```
+第 1 行 → 流里是 AgentEvent
+第 2 行 → 流里还是 AgentEvent（取消时变成空流）
+第 3 行 → 流里变成 ServerSentEvent（31 种缩成 2 种）
+第 4 行 → 流里是 ServerSentEvent，末尾多个 done
+第 5 行 → 流里不变，只是结束时通知别人
+```
+
+**每行都问「类型变了吗」，就不会迷路。**
+
+---
+
+# 六、一个练习
+
+给你这串，`final Flux<String>` 里会输出什么？
+
+```java
+Flux.just("a", "bb", "ccc")
+    .filter(s -> s.length() > 1)
+    .map(String::toUpperCase)
+    .doOnNext(s -> System.out.println("看到: " + s))
+    .concatWith(Flux.just("Z"))
+```
+
+<details>
+<summary>答案</summary>
+
+```
+看到: BB
+看到: CCC
+最终流: [BB, CCC, Z]
+```
+
+- `filter` 去掉 `"a"`（长度 1）
+- `map` 变大写 → `BB`、`CCC`
+- `doOnNext` 打印，但**不改变元素**
+- `concatWith` 在前两个都结束后追加 `Z`
+
+</details>
+
+---
+
+# 七、不用学的
+
+这些课程里**用不上**，别浪费时间：
+
+`zip` / `combineLatest` / `buffer` / `window` / `groupBy` / `retryWhen` / `publishOn` / `subscribeOn` / `Schedulers` 的各种用法 / 背压策略细节。
+
+**遇到再说。** Flux 有 100 多个操作符，常用的就十几个。
